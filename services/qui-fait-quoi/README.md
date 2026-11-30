@@ -45,7 +45,7 @@ curl -H "Authorization: Bearer $CLE" \
   "etudiant": { "email": "prenom.nom@normandiewebschool.fr", "nom": "NOM", "prenom": "Prénom", "id_profil": 123 },
   "periode": { "du": "2026-11-23", "au": "2026-11-27" },
   "activites": [
-    { "source": "seance", "id": 4512, "debut": "2026-11-23T09:00:00+01:00", "fin": "2026-11-23T12:30:00+01:00",
+    { "source": "seance", "id": 4512, "debut": "2026-11-23T09:00:00+01:00", "fin": "2026-11-23T12:30:00+01:00", "fin_estimee": false,
       "libelle": "Rust avancé", "id_type": 3, "type": null, "module": "…", "ue": "…",
       "groupes": [12], "intervenants": [7], "salles": [3], "site": 1 }
   ]
@@ -66,7 +66,8 @@ curl -H "Authorization: Bearer $CLE" \
    - conditions « initial », « alternant », et ERTG (obsolète, personne).
 
    `IN()` (liste vide) et une requête vide ne laissent passer personne, comme dans l'ERP. Une forme inconnue rend le groupe vide, et elle est signalée une fois dans les journaux. Les colonnes `listAnnee`, `listStatus`… ne sont pas utilisées : elles ne reflètent pas toujours la requête.
-5. **Activités** : un étudiant est concerné si l'un de ses groupes figure dans `listIdGroupes` **à la date de début de l'activité**. Un changement de groupe en cours de période est donc bien pris en compte.
+5. **Heure de fin** : toujours renseignée. Une prestation n'a plus de durée dans l'ERP depuis 2022, et une séance peut ne pas avoir de `dateEnd`. Dans ces cas, la fin est **estimée** à la première heure de `FINS_ESTIMEES` (12:30, 17:00) postérieure au début, sinon à 23:59 le même jour (heure de Paris). Elle est alors signalée par `"fin_estimee": true`.
+6. **Activités** : un étudiant est concerné si l'un de ses groupes figure dans `listIdGroupes` **à la date de début de l'activité**. Un changement de groupe en cours de période est donc bien pris en compte.
 
 ## Configuration
 
@@ -78,6 +79,7 @@ Voir `.env.example`.
 | `API_KEYS` | `nom:clé;nom2:clé2`, une clé par service consommateur (≥ 24 caractères, `openssl rand -hex 24`) |
 | `MAIL_TYPE_ECOLE` | `1` par défaut |
 | `MAIL_DOMAINE` | `normandiewebschool.fr` par défaut |
+| `FINS_ESTIMEES` | `12:30,17:00` par défaut : heures de fin des activités qui n'en ont pas (au-delà de la dernière : 23:59) |
 | `BIND_ADDR` | `0.0.0.0:8080` par défaut |
 
 Les journaux indiquent, pour chaque appel, le consommateur, la route (emails masqués), le code et la durée.

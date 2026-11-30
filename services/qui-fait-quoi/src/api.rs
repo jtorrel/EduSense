@@ -18,7 +18,7 @@ use sqlx::MySqlPool;
 use crate::config::Config;
 use crate::erp::{self, Activite, Etudiant, Source};
 use crate::regles::{
-    Groupe, Jour, Periode, Population, iso_paris, jour_paris, masquer_emails, membres,
+    Groupe, Jour, Periode, Population, fin_estimee, iso_paris, jour_paris, masquer_emails, membres,
 };
 
 /// Durée maximale des périodes demandées (spec § 5).
@@ -329,7 +329,9 @@ struct ActiviteJson {
     source: Source,
     id: i32,
     debut: String,
-    fin: Option<String>,
+    /// Toujours renseignée : réelle, ou estimée si l'ERP n'en donne pas (`fin_estimee`).
+    fin: String,
+    fin_estimee: bool,
     libelle: String,
     id_type: i32,
     #[serde(rename = "type")]
@@ -344,12 +346,17 @@ struct ActiviteJson {
     etudiants: Option<Vec<Etudiant>>,
 }
 
-fn activite_json(a: Activite, etudiants: Option<Vec<Etudiant>>) -> ActiviteJson {
+fn activite_json(a: Activite, etudiants: Option<Vec<Etudiant>>, cfg: &Config) -> ActiviteJson {
+    let (fin, fin_estimee) = match a.fin {
+        Some(f) => (f, false),
+        None => (fin_estimee(a.debut, &cfg.fins_estimees), true),
+    };
     ActiviteJson {
         source: a.source,
         id: a.id,
         debut: iso_paris(a.debut),
-        fin: a.fin.map(iso_paris),
+        fin: iso_paris(fin),
+        fin_estimee,
         libelle: a.libelle,
         id_type: a.id_type,
         type_: a.type_,
@@ -424,7 +431,7 @@ async fn activites_etudiant(
                 .get(&jour_paris(a.debut))
                 .is_some_and(|g| a.groupes.iter().any(|x| g.contains(x)))
         })
-        .map(|a| activite_json(a, None))
+        .map(|a| activite_json(a, None, &st.config))
         .collect();
 
     Ok(Json(
@@ -543,7 +550,7 @@ async fn activites_periode(State(st): State<AppState>, Query(q): Query<Params>) 
             etudiants.sort_by(|x, y| {
                 (&x.nom, &x.prenom, x.id_profil).cmp(&(&y.nom, &y.prenom, y.id_profil))
             });
-            activite_json(a, Some(etudiants))
+            activite_json(a, Some(etudiants), &st.config)
         })
         .collect();
 
@@ -577,7 +584,7 @@ async fn etudiants_activite(
     let ids = membres(&index, &activite.groupes);
 
     Ok(Json(json!({
-        "activite": activite_json(activite, None),
+        "activite": activite_json(activite, None, &st.config),
         "etudiants": etudiants_tries(&st, &ids).await?,
     })))
 }
@@ -593,6 +600,7 @@ mod tests {
             api_keys: vec![],
             mail_type_ecole: 1,
             mail_domaine: "normandiewebschool.fr".into(),
+            fins_estimees: vec![],
         }
     }
 

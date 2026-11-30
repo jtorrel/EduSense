@@ -110,7 +110,8 @@ INSERT INTO planning_NWS_sceances (id, supprime, notion_id, notion_archived, lis
  (1013, NULL, 's13', 0, '', 1, 3, '2', '2026-11-02 08:00:00', '2026-11-02 10:00:00', 'A2 alternants (02/11)', '', NULL, NULL),
  (1014, NULL, 's14', 0, '', 1, 3, '3', '2026-11-02 13:00:00', '2026-11-02 15:00:00', 'A2 initiaux (02/11)', '', NULL, NULL),
  (1015, NULL, 's15', 0, '', 1, 3, '4,5,6,10', '2026-11-24 15:00:00', '2026-11-24 16:00:00', 'Groupes vides', '', NULL, NULL),
- (1016, NULL, 's16', 0, '', 1, 3, '11', '2026-11-25 13:00:00', '2026-11-25 15:00:00', 'A3 promotion 2025', '', NULL, NULL);
+ (1016, NULL, 's16', 0, '', 1, 3, '11', '2026-11-25 13:00:00', '2026-11-25 15:00:00', 'A3 promotion 2025', '', NULL, NULL),
+ (1017, NULL, 's17', 0, '', 1, 3, '', '2026-11-26 14:00:00', NULL, 'Séance sans heure de fin', '', NULL, NULL);
 
 INSERT INTO planning_NWS_prestations (id, supprime, listIdIntervenants, idType, listIdGroupes, dateStart, duree, libelle, type) VALUES
  (2001, NULL, '9', 2, '1,7', '2026-11-27 09:00:00', 0, 'Jury de fin de module', 'Formation'),

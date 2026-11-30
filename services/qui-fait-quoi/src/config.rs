@@ -9,7 +9,12 @@ pub struct Config {
     pub mail_type_ecole: i32,
     /// Domaine des adresses école, en minuscules.
     pub mail_domaine: String,
+    /// Heures de fin des activités sans fin connue (voir `regles::fin_estimee`).
+    pub fins_estimees: Vec<chrono::NaiveTime>,
 }
+
+/// Heures de fin par défaut des prestations : fin de matinée, fin d'après-midi.
+pub const FINS_ESTIMEES_DEFAUT: &str = "12:30,17:00";
 
 /// Longueur minimale d'une clé d'API.
 const LONGUEUR_MIN_CLE: usize = 24;
@@ -72,6 +77,10 @@ impl Config {
             bind_addr: var("BIND_ADDR").unwrap_or_else(|| "0.0.0.0:8080".into()),
             api_keys: lire_api_keys(&requise("API_KEYS")?)?,
             mail_type_ecole,
+            fins_estimees: crate::regles::lire_heures(
+                &var("FINS_ESTIMEES").unwrap_or_else(|| FINS_ESTIMEES_DEFAUT.into()),
+            )
+            .map_err(|e| format!("FINS_ESTIMEES : {e}"))?,
             mail_domaine: var("MAIL_DOMAINE")
                 .unwrap_or_else(|| "normandiewebschool.fr".into())
                 .to_lowercase(),

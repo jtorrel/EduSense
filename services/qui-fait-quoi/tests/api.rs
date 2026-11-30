@@ -38,6 +38,7 @@ fn app() -> Option<Router> {
         api_keys: vec![("tests".into(), CLE.into())],
         mail_type_ecole: 1,
         mail_domaine: "normandiewebschool.fr".into(),
+        fins_estimees: qui_fait_quoi::regles::lire_heures("12:30,17:00").unwrap(),
     };
     Some(router(AppState {
         pool,
@@ -145,6 +146,7 @@ async fn activites_d_une_etudiante() {
     assert_eq!(cours["source"], "seance");
     assert_eq!(cours["debut"], "2026-11-23T09:00:00+01:00");
     assert_eq!(cours["fin"], "2026-11-23T12:30:00+01:00");
+    assert_eq!(cours["fin_estimee"], false);
     assert_eq!(cours["libelle"], "Rust avancé");
     assert_eq!(cours["module"], "Programmation");
     assert_eq!(cours["ue"], "UE1");
@@ -155,7 +157,10 @@ async fn activites_d_une_etudiante() {
 
     let jury = &v["activites"][3];
     assert_eq!(jury["source"], "prestation");
-    assert_eq!(jury["fin"], Value::Null);
+    // Prestation sans durée : fin estimée à 12 h 30 (début à 10 h, heure de Paris).
+    assert_eq!(jury["debut"], "2026-11-27T10:00:00+01:00");
+    assert_eq!(jury["fin"], "2026-11-27T12:30:00+01:00");
+    assert_eq!(jury["fin_estimee"], true);
     assert_eq!(jury["type"], "Formation");
     assert_eq!(jury["salles"], Value::Null);
 }
@@ -349,7 +354,9 @@ async fn activites_d_une_semaine() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(
         ids(&v),
-        vec![1011, 1001, 1010, 1002, 1015, 1003, 1016, 1006, 2001, 2003]
+        vec![
+            1011, 1001, 1010, 1002, 1015, 1003, 1016, 1006, 1017, 2001, 2003
+        ]
     );
     let par_id = |id: i64| {
         v["activites"]
@@ -361,10 +368,16 @@ async fn activites_d_une_semaine() {
             .clone()
     };
 
+    // Séance sans dateEnd (début 15 h à Paris) : fin estimée à 17 h.
+    assert_eq!(par_id(1017)["fin"], "2026-11-26T17:00:00+01:00");
+    assert_eq!(par_id(1017)["fin_estimee"], true);
+    // Prestation commencée à 11 h : 12 h 30.
+    assert_eq!(par_id(2003)["fin"], "2026-11-27T12:30:00+01:00");
+
     // A2 le 24/11 : Chloé (initiale depuis la rupture, groupe 3), David (SFP, groupe 2), Bruno (groupe 2).
     assert_eq!(profils(&par_id(1002)["etudiants"]), vec![3, 4, 2]);
     // Sans groupe, ou seulement des groupes vides : aucun étudiant.
-    for id in [1006, 1015, 1016, 2003] {
+    for id in [1006, 1015, 1016, 1017, 2003] {
         assert_eq!(
             profils(&par_id(id)["etudiants"]),
             Vec::<i64>::new(),

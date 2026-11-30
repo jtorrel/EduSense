@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Europe::Paris;
 use serde::Serialize;
 
@@ -28,6 +28,34 @@ pub fn iso_paris(t: DateTime<Utc>) -> String {
     t.with_timezone(&Paris)
         .fixed_offset()
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+
+/// Heure de fin estimée d'une activité sans fin connue (prestations, séances sans `dateEnd`) :
+/// la première des `heures` (heure de Paris, triées) postérieure au début, le même jour ;
+/// à défaut, 23:59 ce jour-là.
+pub fn fin_estimee(debut: DateTime<Utc>, heures: &[NaiveTime]) -> DateTime<Utc> {
+    let local = debut.with_timezone(&Paris);
+    let heure = heures
+        .iter()
+        .copied()
+        .find(|h| *h > local.time())
+        .unwrap_or_else(|| NaiveTime::from_hms_opt(23, 59, 0).expect("23:59"));
+    Paris
+        .from_local_datetime(&local.date_naive().and_time(heure))
+        .earliest()
+        // Heure inexistante (changement d'heure) : on garde le début, faute de mieux.
+        .map_or(debut, |t| t.with_timezone(&Utc))
+}
+
+/// Lit une liste d'heures « 12:30,17:00 » (triée, sans doublon).
+pub fn lire_heures(s: &str) -> Result<Vec<NaiveTime>, String> {
+    let set: BTreeSet<NaiveTime> = elements(s)
+        .map(|h| {
+            NaiveTime::parse_from_str(h, "%H:%M")
+                .map_err(|_| format!("heure non reconnue « {h} » (format HH:MM)"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(set.into_iter().collect())
 }
 
 /// Un jour civil à Paris, avec ses bornes en UTC : [debut, fin).
@@ -658,6 +686,28 @@ mod tests {
         assert_eq!(
             iso_paris(t("2026-07-01T08:00:00Z")),
             "2026-07-01T10:00:00+02:00"
+        );
+    }
+
+    #[test]
+    fn fins_estimees_des_prestations() {
+        let heures = lire_heures("17:00, 12:30").unwrap();
+        let fin = |debut: &str| iso_paris(fin_estimee(t(debut), &heures));
+        // Heures de Paris en hiver (UTC+1).
+        assert_eq!(fin("2026-11-27T09:00:00Z"), "2026-11-27T12:30:00+01:00"); // 10:00
+        assert_eq!(fin("2026-11-27T11:29:00Z"), "2026-11-27T12:30:00+01:00"); // 12:29
+        assert_eq!(fin("2026-11-27T11:30:00Z"), "2026-11-27T17:00:00+01:00"); // 12:30 pile
+        assert_eq!(fin("2026-11-27T13:00:00Z"), "2026-11-27T17:00:00+01:00"); // 14:00
+        assert_eq!(fin("2026-11-27T16:00:00Z"), "2026-11-27T23:59:00+01:00"); // 17:00 pile
+        assert_eq!(fin("2026-11-27T18:00:00Z"), "2026-11-27T23:59:00+01:00"); // 19:00
+        // En été (UTC+2), et pour un début tard le soir (le jour reste celui de Paris).
+        assert_eq!(fin("2026-06-15T07:00:00Z"), "2026-06-15T12:30:00+02:00"); // 09:00
+        assert_eq!(fin("2026-11-27T22:30:00Z"), "2026-11-27T23:59:00+01:00"); // 23:30
+        assert!(lire_heures("12h30").is_err());
+        assert_eq!(lire_heures("").unwrap(), vec![]);
+        assert_eq!(
+            iso_paris(fin_estimee(t("2026-11-27T09:00:00Z"), &[])),
+            "2026-11-27T23:59:00+01:00"
         );
     }
 
