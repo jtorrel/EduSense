@@ -1,12 +1,9 @@
 //! Règles métier pures (sans base de données) : rôles, statuts, droits, validation.
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 
-pub const MAX_TEACHER_LEN: usize = 255;
 pub const MAX_COMMENT_LEN: usize = 5000;
 pub const MAX_REPLY_LEN: usize = 5000;
-/// Un ticket ne peut pas porter sur une date plus ancienne que ça.
-pub const MAX_AGE_DAYS: i64 = 365;
 
 // ---------------------------------------------------------------- emails
 
@@ -130,51 +127,45 @@ pub fn can_delete(role: Role, t: &TicketState) -> bool {
 
 // ---------------------------------------------------------------- validation
 
+/// Seules les activités terminées depuis moins de ce nombre de jours peuvent être notées.
+pub const ACTIVITY_WINDOW_DAYS: i64 = 30;
+
+/// Identifiant d'une activité dans le formulaire : « seance:1001 », « prestation:2001 ».
+pub fn parse_activity_key(raw: &str) -> Option<(String, i32)> {
+    let (source, id) = raw.trim().split_once(':')?;
+    if !matches!(source, "seance" | "prestation") {
+        return None;
+    }
+    let id: i32 = id.parse().ok().filter(|i| *i > 0)?;
+    Some((source.to_string(), id))
+}
+
+/// Champs du formulaire, validés (l'activité reste à vérifier auprès de qui-fait-quoi).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewTicket {
-    pub date: NaiveDate,
+pub struct TicketForm {
+    pub activity: (String, i32),
     pub category: String,
-    pub teacher: String,
     pub rating: u8,
     pub comment: String,
 }
 
-/// Valide les champs bruts du formulaire. `today` = date du jour (heure de Paris).
-pub fn validate_new_ticket(
-    date: &str,
+pub fn validate_ticket_form(
+    activity: &str,
     category: &str,
-    teacher: &str,
     rating: &str,
     comment: &str,
     categories: &[String],
-    today: NaiveDate,
-) -> Result<NewTicket, Vec<String>> {
+) -> Result<TicketForm, Vec<String>> {
     let mut errors = Vec::new();
 
-    let date = match NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d") {
-        Ok(d) if d > today => {
-            errors.push("La date ne peut pas être dans le futur.".to_string());
-            None
-        }
-        Ok(d) if (today - d).num_days() > MAX_AGE_DAYS => {
-            errors.push("La date ne peut pas dater de plus d'un an.".to_string());
-            None
-        }
-        Ok(d) => Some(d),
-        Err(_) => {
-            errors.push("La date est obligatoire.".to_string());
-            None
-        }
-    };
+    let activity = parse_activity_key(activity);
+    if activity.is_none() {
+        errors.push("Choisissez l'activité concernée.".to_string());
+    }
 
     let category = category.trim();
     if !categories.iter().any(|c| c == category) {
         errors.push("Choisissez une catégorie.".to_string());
-    }
-
-    let teacher = teacher.trim();
-    if teacher.chars().count() > MAX_TEACHER_LEN {
-        errors.push(format!("Le nom de l'intervenant est limité à {MAX_TEACHER_LEN} caractères."));
     }
 
     let rating = match rating.trim().parse::<u8>() {
@@ -190,16 +181,36 @@ pub fn validate_new_ticket(
         errors.push(format!("Le commentaire est limité à {MAX_COMMENT_LEN} caractères."));
     }
 
-    match (date, rating) {
-        (Some(date), Some(rating)) if errors.is_empty() => Ok(NewTicket {
-            date,
+    match (activity, rating) {
+        (Some(activity), Some(rating)) if errors.is_empty() => Ok(TicketForm {
+            activity,
             category: category.to_string(),
-            teacher: teacher.to_string(),
             rating,
             comment: comment.to_string(),
         }),
         _ => Err(errors),
     }
+}
+
+/// Copie de l'activité enregistrée avec le ticket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityRef {
+    pub source: String,
+    pub id: i32,
+    pub label: String,
+    pub module: Option<String>,
+    pub start: DateTime<Utc>,
+    pub end: Option<DateTime<Utc>>,
+}
+
+/// Ticket prêt à être enregistré.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTicket {
+    pub date: NaiveDate,
+    pub category: String,
+    pub rating: u8,
+    pub comment: String,
+    pub activity: ActivityRef,
 }
 
 pub fn validate_reply(raw: &str) -> Result<String, String> {
@@ -291,27 +302,32 @@ mod tests {
     }
 
     #[test]
+    fn activity_keys() {
+        assert_eq!(parse_activity_key("seance:1001"), Some(("seance".into(), 1001)));
+        assert_eq!(parse_activity_key(" prestation:7 "), Some(("prestation".into(), 7)));
+        for bad in ["", "seance", "seance:", "seance:abc", "seance:-3", "seance:0", "autre:12", "1001"] {
+            assert_eq!(parse_activity_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn ticket_validation() {
         let cats = vec!["Cours".to_string(), "Autre".to_string()];
-        let today = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
 
-        let ok = validate_new_ticket("2026-11-18", "Cours", "  M. Dupont ", "4", " Bien ", &cats, today)
-            .unwrap();
-        assert_eq!(ok.teacher, "M. Dupont");
+        let ok = validate_ticket_form("seance:1001", "Cours", "4", " Bien ", &cats).unwrap();
+        assert_eq!(ok.activity, ("seance".to_string(), 1001));
         assert_eq!(ok.comment, "Bien");
         assert_eq!(ok.rating, 4);
 
-        // Champs facultatifs vides, note 0 et date du jour acceptées.
-        assert!(validate_new_ticket("2026-11-20", "Autre", "", "0", "", &cats, today).is_ok());
+        // Commentaire facultatif, note 0 acceptée.
+        assert!(validate_ticket_form("prestation:2001", "Autre", "0", "", &cats).is_ok());
 
-        let err = validate_new_ticket("", "Inconnue", "", "6", "", &cats, today).unwrap_err();
+        let err = validate_ticket_form("", "Inconnue", "6", "", &cats).unwrap_err();
         assert_eq!(err.len(), 3);
-        assert!(validate_new_ticket("2026-11-21", "Cours", "", "3", "", &cats, today).is_err());
-        assert!(validate_new_ticket("2025-11-01", "Cours", "", "3", "", &cats, today).is_err());
-        assert!(validate_new_ticket("2026-11-18", "Cours", "", "-1", "", &cats, today).is_err());
-        assert!(validate_new_ticket("2026-11-18", "Cours", "", "", "", &cats, today).is_err());
+        assert!(validate_ticket_form("seance:1", "Cours", "-1", "", &cats).is_err());
+        assert!(validate_ticket_form("seance:1", "Cours", "", "", &cats).is_err());
         let long = "x".repeat(MAX_COMMENT_LEN + 1);
-        assert!(validate_new_ticket("2026-11-18", "Cours", "", "3", &long, &cats, today).is_err());
+        assert!(validate_ticket_form("seance:1", "Cours", "3", &long, &cats).is_err());
     }
 
     #[test]

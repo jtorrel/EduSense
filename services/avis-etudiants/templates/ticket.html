@@ -10,7 +10,12 @@
 <p></p>
 <div class="card">
   <dl class="facts">
+    {% if !t.activity.is_empty() %}
+    <dt>Activité</dt><dd>{{ t.activity }}{% if !t.activity_module.is_empty() && t.activity_module != t.activity %} <span class="muted">({{ t.activity_module }})</span>{% endif %}</dd>
+    <dt>Quand</dt><dd>{{ t.activity_when }}</dd>
+    {% else %}
     <dt>Date</dt><dd>{{ t.date }}</dd>
+    {% endif %}
     <dt>Catégorie</dt><dd>{{ t.category }}</dd>
     {% if !t.teacher.is_empty() %}<dt>Intervenant</dt><dd>{{ t.teacher }}</dd>{% endif %}
     <dt>Note</dt><dd><span class="stars">{{ t.stars }}</span> {{ t.rating }}/5</dd>

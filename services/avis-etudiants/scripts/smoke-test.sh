@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Test de bout en bout des droits, sur un service lancé avec la feature `dev-login` et DEV_LOGIN=1.
+# Test de bout en bout des droits, sur un service lancé avec la feature `dev-login` et DEV_LOGIN=1,
+# relié à qui-fait-quoi sur l'ERP FICTIF (services/qui-fait-quoi/tests/fixtures) :
+#   alice.martin : groupe 1 (séances 1001, 1010, 1011 ; prestation 2001), bruno.petit : autre groupe.
 # Usage : BASE=http://localhost:8080 SUPER=chef@normandiewebschool.fr ./scripts/smoke-test.sh
+# Le test peut être relancé : il annule ou supprime les tickets qu'il crée.
 set -u
 BASE=${BASE:-http://localhost:8080}
 SUPER=${SUPER:-chef@normandiewebschool.fr}
@@ -8,8 +11,7 @@ DOM=normandiewebschool.fr
 TMP=$(mktemp -d)
 FAIL=0
 STAMP=$(date +%s)
-ETU="etu$STAMP@$DOM"; AUTRE="autre$STAMP@$DOM"; ADM="admin$STAMP@$DOM"
-TODAY=$(TZ=Europe/Paris date +%F)
+ETU="alice.martin@$DOM"; AUTRE="bruno.petit@$DOM"; ADM="admin$STAMP@$DOM"
 
 login() { curl -s -o /dev/null -c "$TMP/$1" "$BASE/dev/login?email=$2"; }
 # csrf <jar> : extrait le jeton CSRF de la page /tickets/new
@@ -17,6 +19,8 @@ csrf() { curl -s -b "$TMP/$1" "$BASE/tickets/new" | grep -o 'name="csrf" value="
 code() { local jar=$1; shift; curl -s -o /dev/null -w '%{http_code}' -b "$TMP/$jar" "$@"; }
 check() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1 (attendu $3, obtenu $2)"; FAIL=1; fi; }
 contains() { if curl -s -b "$TMP/$2" "$3" | grep -q "$4"; then r=yes; else r=no; fi; check "$1" "$r" "${5:-yes}"; }
+# newest <jar> : identifiant du ticket le plus récent de la liste « Mes tickets »
+newest() { curl -s -b "$TMP/$1" "$BASE/tickets" | grep -o 'href="/tickets/[0-9]*"' | grep -o '[0-9]*' | sort -n | tail -1; }
 
 echo "== Connexion"
 check "page d'accueil anonyme" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/")" 200
@@ -26,16 +30,36 @@ login etu "$ETU"; login autre "$AUTRE"; login super "$SUPER"
 T_ETU=$(csrf etu); T_AUTRE=$(csrf autre); T_SUPER=$(csrf super)
 check "jeton CSRF présent" "$([ ${#T_ETU} -eq 64 ] && echo yes)" yes
 
+echo "== Formulaire : activités issues du planning"
+contains "l'étudiante voit ses séances" etu "$BASE/tickets/new" "Rust avancé"
+contains "… et ses prestations" etu "$BASE/tickets/new" "Jury de fin de module"
+contains "pas les séances d'un autre groupe" etu "$BASE/tickets/new" "Gestion de projet" no
+contains "pas les séances supprimées" etu "$BASE/tickets/new" "Séance supprimée" no
+contains "plus de champ intervenant" etu "$BASE/tickets/new" 'name="teacher"' no
+contains "non-étudiant : formulaire bloqué" super "$BASE/tickets/new" "pas rattaché à un dossier étudiant"
+check "non-étudiant : création refusée" "$(code super -X POST -d "csrf=$T_SUPER&activity=seance:1001&category=Cours&rating=3" "$BASE/tickets")" 200
+
 echo "== Création"
-check "sans CSRF → refus" "$(code etu -X POST -d "date=$TODAY&category=Cours&rating=3" "$BASE/tickets")" 400
-check "formulaire invalide → 422" "$(code etu -X POST -d "csrf=$T_ETU&date=2099-01-01&category=Inconnue&rating=9" "$BASE/tickets")" 422
-check "création OK → redirection" "$(code etu -X POST -d "csrf=$T_ETU&date=$TODAY&category=Cours&teacher=M.+Dupont&rating=4&comment=Tr%C3%A8s+bien+%3Cb%3Ex%3C%2Fb%3E" "$BASE/tickets")" 303
-code etu -X POST -d "csrf=$T_ETU&date=$TODAY&category=Autre&rating=1" "$BASE/tickets" >/dev/null
-IDS=$(curl -s -b "$TMP/etu" "$BASE/tickets" | grep -o 'href="/tickets/[0-9]*"' | grep -o '[0-9]*' | sort -n)
-T1=$(echo "$IDS" | head -1); T2=$(echo "$IDS" | tail -1)
-check "deux tickets listés" "$(echo "$IDS" | wc -l | tr -d ' ')" 2
+check "sans CSRF → refus" "$(code etu -X POST -d "activity=seance:1001&category=Cours&rating=3" "$BASE/tickets")" 400
+check "formulaire invalide → 422" "$(code etu -X POST -d "csrf=$T_ETU&activity=n-importe&category=Inconnue&rating=9" "$BASE/tickets")" 422
+check "activité d'un autre groupe → 422" "$(code etu -X POST -d "csrf=$T_ETU&activity=seance:1002&category=Cours&rating=3" "$BASE/tickets")" 422
+check "activité inexistante → 422" "$(code etu -X POST -d "csrf=$T_ETU&activity=seance:999999&category=Cours&rating=3" "$BASE/tickets")" 422
+check "création OK → redirection" "$(code etu -X POST -d "csrf=$T_ETU&activity=seance:1001&category=Cours&rating=4&comment=Tr%C3%A8s+bien+%3Cb%3Ex%3C%2Fb%3E" "$BASE/tickets")" 303
+T1=$(newest etu)
+contains "le ticket porte l'activité" etu "$BASE/tickets/$T1" "Rust avancé"
+contains "… avec son horaire (heure de Paris)" etu "$BASE/tickets/$T1" "lun. 23/11/2026, 09:00 – 12:30"
+check "même activité + même catégorie → refusé" "$(code etu -X POST -d "csrf=$T_ETU&activity=seance:1001&category=Cours&rating=2" "$BASE/tickets")" 422
+contains "le formulaire signale la catégorie déjà notée" etu "$BASE/tickets/new" "déjà noté : Cours"
+check "même activité, autre catégorie → accepté" "$(code etu -X POST -d "csrf=$T_ETU&activity=seance:1001&category=Autre&rating=2" "$BASE/tickets")" 303
+T3=$(newest etu)
+check "prestation → accepté" "$(code etu -X POST -d "csrf=$T_ETU&activity=prestation:2001&category=Autre&rating=1" "$BASE/tickets")" 303
+T2=$(newest etu)
+check "trois tickets distincts" "$([ "$T1" != "$T3" ] && [ "$T3" != "$T2" ] && echo yes)" yes
 contains "HTML échappé (pas d'injection)" etu "$BASE/tickets/$T1" '&#60;b&#62;x&#60;/b&#62;'
 contains "pas de balise <b> brute" etu "$BASE/tickets/$T1" '<b>x</b>' no
+check "annulation du ticket « Autre »" "$(code etu -X POST -d "csrf=$T_ETU" "$BASE/tickets/$T3/cancel")" 303
+check "après annulation, la catégorie est libérée" "$(code etu -X POST -d "csrf=$T_ETU&activity=seance:1001&category=Autre&rating=3" "$BASE/tickets")" 303
+code etu -X POST -d "csrf=$T_ETU" "$BASE/tickets/$(newest etu)/cancel" >/dev/null   # nettoyage
 
 echo "== Cloisonnement étudiant"
 check "autre étudiant ne voit pas le ticket" "$(code autre "$BASE/tickets/$T1")" 404

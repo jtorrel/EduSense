@@ -14,6 +14,10 @@ pub struct TicketRow {
     pub author_email: String,
     pub author_name: Option<String>,
     pub ticket_date: NaiveDate,
+    pub activity_label: Option<String>,
+    pub activity_module: Option<String>,
+    pub activity_start: Option<DateTime<Utc>>,
+    pub activity_end: Option<DateTime<Utc>>,
     pub category: String,
     pub teacher: String,
     pub rating: u8,
@@ -65,6 +69,7 @@ pub enum Outcome {
 }
 
 const TICKET_SELECT: &str = "SELECT t.id, t.author_email, u.display_name AS author_name, t.ticket_date, \
+     t.activity_label, t.activity_module, t.activity_start, t.activity_end, \
      t.category, t.teacher, t.rating, t.comment, t.status, t.reply, t.replied_by, t.replied_at, \
      t.created_at FROM tickets t LEFT JOIN users u ON u.email = t.author_email";
 
@@ -169,6 +174,8 @@ fn push_filter(q: &mut QueryBuilder<MySql>, f: &AdminFilter) {
             .push(" OR u.display_name LIKE ")
             .push_bind(like.clone())
             .push(" OR t.teacher LIKE ")
+            .push_bind(like.clone())
+            .push(" OR t.activity_label LIKE ")
             .push_bind(like)
             .push(")");
     }
@@ -233,16 +240,46 @@ async fn log_event(
     Ok(())
 }
 
-pub async fn create_ticket(pool: &MySqlPool, author: &str, t: &NewTicket) -> sqlx::Result<u32> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Created {
+    Ok(u32),
+    /// L'auteur a déjà un ticket actif pour cette activité dans cette catégorie.
+    Duplicate,
+}
+
+pub async fn create_ticket(pool: &MySqlPool, author: &str, t: &NewTicket) -> sqlx::Result<Created> {
     let mut tx = pool.begin().await?;
+    let a = &t.activity;
+    // Verrou sur les tickets de l'auteur pour cette activité : deux envois simultanés
+    // ne peuvent pas créer de doublon.
+    // Un ticket annulé ou supprimé libère le couple activité + catégorie.
+    let existing: Vec<u32> = sqlx::query_scalar(
+        "SELECT id FROM tickets WHERE author_email = ? AND activity_source = ? AND activity_id = ? \
+         AND category = ? AND status IN ('ouvert','en_cours','ferme') FOR UPDATE",
+    )
+    .bind(author)
+    .bind(&a.source)
+    .bind(a.id)
+    .bind(&t.category)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !existing.is_empty() {
+        return Ok(Created::Duplicate);
+    }
     let r = sqlx::query(
-        "INSERT INTO tickets (author_email, ticket_date, category, teacher, rating, comment) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tickets (author_email, ticket_date, activity_source, activity_id, activity_label, \
+         activity_module, activity_start, activity_end, category, teacher, rating, comment) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
     )
     .bind(author)
     .bind(t.date)
+    .bind(&a.source)
+    .bind(a.id)
+    .bind(&a.label)
+    .bind(&a.module)
+    .bind(a.start)
+    .bind(a.end)
     .bind(&t.category)
-    .bind(&t.teacher)
     .bind(t.rating)
     .bind(&t.comment)
     .execute(&mut *tx)
@@ -250,7 +287,26 @@ pub async fn create_ticket(pool: &MySqlPool, author: &str, t: &NewTicket) -> sql
     let id = r.last_insert_id() as u32;
     log_event(&mut tx, id, author, "created", None, Some(Status::Ouvert.as_str())).await?;
     tx.commit().await?;
-    Ok(id)
+    Ok(Created::Ok(id))
+}
+
+/// Pour chaque activité (« source:id »), les catégories où l'auteur a déjà un ticket actif.
+pub async fn used_categories(
+    pool: &MySqlPool,
+    author: &str,
+) -> sqlx::Result<std::collections::HashMap<String, Vec<String>>> {
+    let rows: Vec<(String, i32, String)> = sqlx::query_as(
+        "SELECT activity_source, activity_id, category FROM tickets WHERE author_email = ? \
+         AND activity_source IS NOT NULL AND status IN ('ouvert','en_cours','ferme') ORDER BY category",
+    )
+    .bind(author)
+    .fetch_all(pool)
+    .await?;
+    let mut map: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (source, id, category) in rows {
+        map.entry(format!("{source}:{id}")).or_default().push(category);
+    }
+    Ok(map)
 }
 
 /// Verrouille le ticket et renvoie (auteur, statut, réponse actuelle).

@@ -29,7 +29,7 @@
       <input type="date" id="to" name="to" value="{{ to }}">
     </div>
   </div>
-  <label for="q">Recherche <span class="opt">(étudiant ou intervenant)</span></label>
+  <label for="q">Recherche <span class="opt">(étudiant ou activité)</span></label>
   <input type="search" id="q" name="q" value="{{ q }}">
   <div class="actions">
     <button class="btn" type="submit">Filtrer</button>
@@ -44,14 +44,14 @@
   {% for r in rows %}
   <li><a class="item" href="/admin/tickets/{{ r.t.id }}">
     <div class="top">
-      <strong>#{{ r.t.id }} · {{ r.t.category }}{% if !r.t.teacher.is_empty() %} · {{ r.t.teacher }}{% endif %}</strong>
+      <strong>#{{ r.t.id }} · {% if !r.t.activity.is_empty() %}{{ r.t.activity }} · {{ r.t.category }}{% else %}{{ r.t.category }}{% if !r.t.teacher.is_empty() %} · {{ r.t.teacher }}{% endif %}{% endif %}</strong>
       <span>
         {% if r.untreated %}<span class="badge new">Non traité</span>{% endif %}
         <span class="badge {{ r.t.status_class }}">{{ r.t.status_label }}</span>
       </span>
     </div>
     <div class="meta">
-      {{ r.t.author_name }} · {{ r.t.date }} · <span class="stars" aria-label="{{ r.t.rating }} sur 5">{{ r.t.stars }}</span>
+      {{ r.t.author_name }} · {% if !r.t.activity_when.is_empty() %}{{ r.t.activity_when }}{% else %}{{ r.t.date }}{% endif %} · <span class="stars" aria-label="{{ r.t.rating }} sur 5">{{ r.t.stars }}</span>
       {% if r.t.reply.is_some() %} · répondu{% endif %}
     </div>
     {% if !r.t.comment.is_empty() %}<div class="excerpt">{{ r.t.comment }}</div>{% endif %}

@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod db;
 mod domain;
+mod qfq;
 mod routes;
 mod web;
 
@@ -52,8 +53,9 @@ async fn run() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
 
+    let qfq = qfq::QfqClient::new(http.clone(), &config.qfq_url, config.qfq_api_key.clone())?;
     let bind = config.bind_addr.clone();
-    let state = AppState { pool, config: Arc::new(config), http, key };
+    let state = AppState { pool, config: Arc::new(config), http, qfq, key };
     let app = routes::router(state).layer(TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(&bind)

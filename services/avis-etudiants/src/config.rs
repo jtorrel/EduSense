@@ -19,6 +19,9 @@ pub struct Config {
     pub superadmins: HashSet<String>,
     pub categories: Vec<String>,
     pub secure_cookies: bool,
+    /// Service qui-fait-quoi (activités des étudiants)
+    pub qfq_url: String,
+    pub qfq_api_key: String,
     /// Connexion simulée (feature `dev-login` + DEV_LOGIN=1).
     pub dev_login: bool,
 }
@@ -73,6 +76,11 @@ impl Config {
         }
         let key = Key::derive_from(secret.as_bytes());
 
+        let qfq_api_key = var("QFQ_API_KEY")?;
+        if qfq_api_key.len() < 24 {
+            return Err("QFQ_API_KEY doit contenir au moins 24 caractères".into());
+        }
+
         let config = Config {
             database_url: var("DATABASE_URL")?,
             bind_addr: var_or("BIND_ADDR", "0.0.0.0:8080"),
@@ -83,6 +91,8 @@ impl Config {
             allowed_domain,
             superadmins,
             categories,
+            qfq_url: var_or("QFQ_URL", "http://qfq:8080"),
+            qfq_api_key,
             dev_login,
         };
         Ok((config, key))

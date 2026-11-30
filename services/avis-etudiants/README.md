@@ -3,7 +3,7 @@
 Micro-service Rust pour recueillir les avis des étudiants de la Normandie Web School sous forme de tickets.
 Spécification : `avis-etudiants/spec-v1.md` dans le projet EduSense.
 
-- **Étudiant** : ouvre un ticket (date, catégorie, intervenant, note 0–5, commentaire), suit son statut, lit la réponse, peut annuler un ticket non traité.
+- **Étudiant** : ouvre un ticket sur **une activité de son planning** terminée depuis moins de 30 jours (liste fournie par le service qui-fait-quoi), avec catégorie, note 0–5 et commentaire ; un seul ticket par activité et par catégorie. Il suit son statut, lit la réponse, peut annuler un ticket non traité.
 - **Admin** : voit tous les tickets, répond (une réponse par ticket), change le statut.
 - **Superadmin** : en plus, supprime des tickets et gère la liste des admins.
 
@@ -49,6 +49,8 @@ openssl rand -hex 32     # → à coller dans SESSION_SECRET
 | `ALLOWED_DOMAIN` | `normandiewebschool.fr` |
 | `SUPERADMINS` | Emails séparés par des virgules |
 | `CATEGORIES` | Catégories séparées par des `;` |
+| `QFQ_URL` | Service qui-fait-quoi (`http://qfq:8080` par défaut, nom du service sur le VPS) |
+| `QFQ_API_KEY` | Clé déclarée côté qui-fait-quoi (`API_KEYS=…;avis:<clé>`), ≥ 24 caractères |
 | `SESSION_SECRET` | ≥ 32 caractères. Le changer déconnecte tout le monde |
 | `BIND_ADDR` | `0.0.0.0:8080` par défaut |
 
@@ -86,11 +88,11 @@ DEV_LOGIN=1 cargo run --features dev-login
 ## 6. Tests
 
 ```bash
-cargo test                       # règles métier : droits, statuts, validation
-./scripts/smoke-test.sh          # bout en bout, sur un service lancé en mode dev-login
+cargo test -p avis-etudiants     # règles métier : droits, statuts, validation, activités
+bash scripts/smoke-test.sh       # bout en bout (voir ci-dessous)
 ```
 
-Le test de bout en bout (42 vérifications) couvre : cloisonnement entre étudiants, accès admin et superadmin, CSRF, validation, réponse, statuts, annulation, suppression, retrait d'un admin et déconnexion. Il a été exécuté avec succès sur MySQL 5.7.44 et MariaDB 10.11.
+Le test de bout en bout (58 vérifications) tourne sur ce service lancé en mode `dev-login`, relié à **qui-fait-quoi** branché sur l'ERP fictif (`services/qui-fait-quoi/tests/fixtures`, étudiants `alice.martin` et `bruno.petit`). Il couvre : choix limité aux activités de l'étudiant, une seule fois par catégorie, blocage des non-étudiants, cloisonnement entre étudiants, accès admin et superadmin, CSRF, validation, réponse, statuts, annulation, suppression, retrait d'un admin et déconnexion. Il peut être relancé autant de fois que voulu.
 
 ## Organisation du code
 
@@ -98,6 +100,7 @@ Le test de bout en bout (42 vérifications) couvre : cloisonnement entre étudia
 src/
   main.rs          démarrage, migrations, serveur
   config.rs        variables d'environnement
+  qfq.rs           client du service qui-fait-quoi (activités d'un étudiant)
   domain.rs        règles métier pures (rôles, statuts, droits, validation) + tests
   db.rs            requêtes SQL (modifications en transaction avec verrou de ligne)
   auth.rs          OAuth Google, session (cookie chiffré), extracteurs de rôle

@@ -15,12 +15,14 @@ use crate::auth::CurrentUser;
 use crate::config::Config;
 use crate::db::{EventRow, TicketRow};
 use crate::domain::Status;
+use crate::qfq::QfqClient;
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: MySqlPool,
     pub config: Arc<Config>,
     pub http: reqwest::Client,
+    pub qfq: QfqClient,
     pub key: Key,
 }
 
@@ -121,6 +123,24 @@ pub fn fmt_datetime(dt: DateTime<Utc>) -> String {
     dt.with_timezone(&Paris).format("%d/%m/%Y à %H:%M").to_string()
 }
 
+const JOURS: [&str; 7] = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."];
+
+/// Quand a eu lieu une activité, à l'heure de Paris :
+/// « lun. 23/11/2026, 09:00 – 12:30 », « du 20/11/2026 09:00 au 23/11/2026 13:00 »,
+/// ou « ven. 27/11/2026, 10:00 » (prestation sans heure de fin).
+pub fn fmt_activity_when(start: DateTime<Utc>, end: Option<DateTime<Utc>>) -> String {
+    use chrono::Datelike;
+    let s = start.with_timezone(&Paris);
+    let day = JOURS[s.weekday().num_days_from_monday() as usize];
+    match end.map(|e| e.with_timezone(&Paris)) {
+        Some(e) if e.date_naive() == s.date_naive() => {
+            format!("{day} {}, {} – {}", s.format("%d/%m/%Y"), s.format("%H:%M"), e.format("%H:%M"))
+        }
+        Some(e) => format!("du {} au {}", s.format("%d/%m/%Y %H:%M"), e.format("%d/%m/%Y %H:%M")),
+        None => format!("{day} {}, {}", s.format("%d/%m/%Y"), s.format("%H:%M")),
+    }
+}
+
 // ---------------------------------------------------------------- vues
 
 /// Barre de navigation (présente sur les pages connectées).
@@ -160,6 +180,10 @@ pub struct TicketView {
     pub replied_by: String,
     pub replied_at: String,
     pub created_at: String,
+    /// Libellé de l'activité (vide pour les tickets créés avant le lien avec le planning).
+    pub activity: String,
+    pub activity_module: String,
+    pub activity_when: String,
 }
 
 impl TicketView {
@@ -181,6 +205,12 @@ impl TicketView {
             replied_by: r.replied_by.clone().unwrap_or_default(),
             replied_at: r.replied_at.map(fmt_datetime).unwrap_or_default(),
             created_at: fmt_datetime(r.created_at),
+            activity: r.activity_label.clone().unwrap_or_default(),
+            activity_module: r.activity_module.clone().unwrap_or_default(),
+            activity_when: r
+                .activity_start
+                .map(|st| fmt_activity_when(st, r.activity_end))
+                .unwrap_or_default(),
         }
     }
 }
@@ -260,4 +290,28 @@ pub fn flash_text(code: Option<&str>) -> Option<&'static str> {
 
 pub fn non_empty(s: &Option<String>) -> Option<&str> {
     s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn activity_when() {
+        assert_eq!(
+            fmt_activity_when(t("2026-11-23T09:00:00+01:00"), Some(t("2026-11-23T12:30:00+01:00"))),
+            "lun. 23/11/2026, 09:00 – 12:30"
+        );
+        assert_eq!(
+            fmt_activity_when(t("2026-11-20T09:00:00+01:00"), Some(t("2026-11-23T13:00:00+01:00"))),
+            "du 20/11/2026 09:00 au 23/11/2026 13:00"
+        );
+        assert_eq!(fmt_activity_when(t("2026-11-27T09:00:00Z"), None), "ven. 27/11/2026, 10:00");
+        // Heure d'été
+        assert_eq!(fmt_activity_when(t("2026-06-01T07:00:00Z"), None), "lun. 01/06/2026, 09:00");
+    }
 }
