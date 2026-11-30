@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}{{ label }}{% endblock %}
+{% block content %}
+{% let csrf = nav.as_ref().unwrap().csrf.as_str() %}
+{% if let Some(f) = flash %}<div class="flash">{{ f }}</div>{% endif %}
+{% if let Some(n) = planning_note %}<div class="warn">{{ n }}</div>{% endif %}
+{% if !deleted.is_empty() %}<div class="errors">Feuille supprimée : {{ deleted }}. Elle n'est visible que des superadmins.</div>{% endif %}
+
+<p><a href="/admin/activites?date={{ day }}">← Feuilles du jour</a></p>
+<h1>{{ label }}</h1>
+<div class="card">
+  <dl class="facts">
+    {% if !module.is_empty() %}<dt>Module</dt><dd>{{ module }}</dd>{% endif %}
+    <dt>Horaire</dt><dd>{{ when }}{% if end_estimated %} <span class="muted">(fin estimée)</span>{% endif %}</dd>
+    <dt>État</dt><dd>{{ status }}</dd>
+    <dt>Source</dt><dd>{{ source }} #{{ id }}</dd>
+  </dl>
+  <div class="totals" style="margin:1rem 0 0">
+    <span class="badge present">Présents : {{ counts.present }}</span>
+    <span class="badge retard">Retards : {{ counts.retard }}</span>
+    <span class="badge absence_injustifiee">Abs. injustifiées : {{ counts.absence_injustifiee }}</span>
+    <span class="badge absence_justifiee">Abs. justifiées : {{ counts.absence_justifiee }}</span>
+    {% if waiting > 0 %}<span class="badge attente">Pas encore déclarés : {{ waiting }}</span>{% endif %}
+  </div>
+</div>
+
+{% if superadmin %}
+<div class="actions" style="margin-bottom:1rem">
+  {% if showing_deleted %}<a href="?">Masquer les éléments supprimés</a>{% else %}<a href="?supprimes=1">Afficher les éléments supprimés</a>{% endif %}
+  {% if deleted.is_empty() %}
+  <form class="inline" method="post" action="/admin/activites/{{ source }}/{{ id }}/supprimer" onsubmit="return confirm('Supprimer toute la feuille ? Elle ne sera plus visible que des superadmins.')">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn danger" type="submit">Supprimer la feuille</button>
+  </form>
+  {% else %}
+  <form class="inline" method="post" action="/admin/activites/{{ source }}/{{ id }}/restaurer">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn secondary" type="submit">Restaurer la feuille</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+
+<h2>Étudiants ({{ lines.len() }})</h2>
+{% if lines.is_empty() %}
+<div class="card"><p>Aucun étudiant attendu.</p></div>
+{% else %}
+<ul class="list">
+{% for l in lines %}
+  <li{% if !l.deleted.is_empty() %} class="deleted"{% endif %}><div style="padding:.7rem 1rem">
+    <div class="top">
+      <span><strong>{{ l.name }}</strong> <a class="muted" href="/admin/etudiants/{{ l.email }}">{{ l.email }}</a></span>
+      <span class="badge {{ l.badge.class }}">{{ l.badge.label }}</span>
+    </div>
+    <div class="meta">
+      {% if !l.declared.is_empty() %}déclaré à {{ l.declared }} · {% endif %}{% if !l.origin.is_empty() %}origine : {{ l.origin }}{% endif %}{% if !l.updated_by.is_empty() %} · modifié par {{ l.updated_by }}{% endif %}
+      {% if !l.deleted.is_empty() %} · <strong>{{ l.deleted }}</strong>{% endif %}
+    </div>
+    {% if !l.comment.is_empty() %}<div class="pre">{{ l.comment }}</div>{% endif %}
+    {% for f in l.files %}
+    <div class="meta">📎 <a href="/admin/pieces/{{ f.id }}">{{ f.name }}</a> ({{ f.size }}, {{ f.added }})
+      {% if superadmin %}
+      <form class="inline" method="post" action="/admin/pieces/{{ f.id }}/supprimer" onsubmit="return confirm('Supprimer DÉFINITIVEMENT cette pièce jointe ? Elle ne pourra pas être restaurée.')">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn link" type="submit">supprimer définitivement</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endfor %}
+    {% if editable && l.deleted.is_empty() %}
+    <details>
+      <summary>Modifier / justifier</summary>
+      <form method="post" action="/admin/activites/{{ source }}/{{ id }}/modifier" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="email" value="{{ l.email }}">
+        <div class="row">
+          <div>
+            <label>Nouvel état</label>
+            <select name="state">{% for o in l.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+          </div>
+          <div>
+            <label>Pièce jointe <span class="opt">(PDF, JPEG, PNG, {{ max_mb }} Mo max.)</span></label>
+            <input type="file" name="file" accept="application/pdf,image/jpeg,image/png">
+          </div>
+        </div>
+        <label>Commentaire <span class="opt">(obligatoire pour changer d'état, sauf justificatif joint)</span></label>
+        <textarea name="comment" maxlength="2000" style="min-height:4rem"></textarea>
+        <div class="actions"><button class="btn" type="submit">Enregistrer</button></div>
+      </form>
+    </details>
+    {% endif %}
+    {% if superadmin %}{% if let Some(aid) = l.attendance_id %}
+    <div class="actions" style="margin-top:.4rem">
+      {% if l.deleted.is_empty() %}
+      <form class="inline" method="post" action="/admin/lignes/{{ aid }}/supprimer" onsubmit="return confirm('Supprimer cette ligne ? Elle ne sera plus visible que des superadmins.')">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn link" type="submit" style="color:var(--danger)">Supprimer la ligne</button>
+      </form>
+      {% else %}
+      <form class="inline" method="post" action="/admin/lignes/{{ aid }}/restaurer">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn link" type="submit">Restaurer la ligne</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}{% endif %}
+  </div></li>
+{% endfor %}
+</ul>
+{% endif %}
+
+<h2>Historique</h2>
+<div class="card history">
+{% if events.is_empty() %}<p class="muted">Aucun événement.</p>{% else %}
+<ul class="list history">
+  {% for e in events %}
+  <li><span class="muted">{{ e.when }} · {{ e.actor }}</span><br>{% if !e.student.is_empty() %}<strong>{{ e.student }}</strong> — {% endif %}{{ e.text }}{% if !e.comment.is_empty() %}<div class="pre muted">« {{ e.comment }} »</div>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ name }}{% endblock %}
+{% block content %}
+<p><a href="/admin/etudiants">← Étudiants</a></p>
+<h1>{% if name.is_empty() %}{{ email }}{% else %}{{ name }} <span class="muted">{{ email }}</span>{% endif %}</h1>
+<div class="totals">{% for (b, n) in totals %}<span class="badge {{ b.class }}">{{ b.label }} : {{ n }}</span>{% endfor %}</div>
+<p><a href="/admin/export.csv?du=2000-01-01&au=2100-01-01&email={{ email }}">Exporter (CSV)</a>{% if superadmin %} · {% if showing_deleted %}<a href="?">Masquer les éléments supprimés</a>{% else %}<a href="?supprimes=1">Afficher les éléments supprimés</a>{% endif %}{% endif %}</p>
+{% if rows.is_empty() %}<div class="card"><p>Aucune ligne de présence.</p></div>{% else %}
+<div class="card scroll">
+<table class="simple">
+  <tr><th>Activité</th><th>Horaire</th><th>État</th><th>Déclaré à</th><th>Commentaire</th></tr>
+  {% for r in rows %}
+  <tr{% if r.deleted %} class="deleted"{% endif %}>
+    <td><a href="{{ r.url }}">{{ r.label }}</a></td><td>{{ r.when }}</td>
+    <td><span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span></td>
+    <td>{{ r.declared }}</td><td class="pre">{{ r.comment }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% endif %}
+{% endblock %}

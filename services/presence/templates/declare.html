@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Se déclarer présent{% endblock %}
+{% block content %}
+{% let csrf = nav.as_ref().unwrap().csrf.as_str() %}
+<h1>Se déclarer présent</h1>
+{% if let Some(b) = blocking %}
+<div class="errors" role="alert">{{ b }}</div>
+{% else %}
+<p class="muted">QR code scanné à {{ scanned_at }}. Choisissez l'activité à laquelle vous assistez.</p>
+{% if open.is_empty() %}
+<div class="card"><p>Aucune activité de votre planning n'est ouverte à la déclaration en ce moment.</p></div>
+{% else %}
+<ul class="list">
+  {% for a in open %}
+  <li><div class="item" style="padding:.8rem 1rem">
+    <div class="top">
+      <strong>{{ a.label }}</strong>
+      {% if let Some((b, t)) = a.done %}<span class="badge {{ b.class }}">{{ b.label }}{% if !t.is_empty() %} · {{ t }}{% endif %}</span>{% endif %}
+    </div>
+    <div class="meta">{% if !a.module.is_empty() %}{{ a.module }} · {% endif %}{{ a.when }}</div>
+    {% if a.done.is_none() %}
+    <form method="post" action="/declarer" class="actions">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="activity" value="{{ a.key }}">
+      <button class="btn" type="submit">Je suis présent</button>
+      <span class="muted">Vous serez noté : <span class="badge {{ a.expected.class }}">{{ a.expected.label }}</span></span>
+    </form>
+    {% endif %}
+  </div></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if !later.is_empty() %}
+<h2>Plus tard aujourd'hui</h2>
+<ul class="list">
+  {% for a in later %}
+  <li><div class="item" style="padding:.6rem 1rem"><strong>{{ a.label }}</strong>
+    <div class="meta">{{ a.when }} · déclaration à partir de {{ a.opens_at }}</div></div></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+<p><a href="/historique">Voir mes présences</a></p>
+{% endblock %}

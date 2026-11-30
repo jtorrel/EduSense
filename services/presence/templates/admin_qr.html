@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="{{ refresh }}">{% endblock %}
+{% block title %}QR code de présence{% endblock %}
+{% block content %}
+<div class="card qr" style="text-align:center">
+  <h1>Scannez pour vous déclarer présent</h1>
+  {{ svg|safe }}
+  <p class="muted">Le code change toutes les 30 secondes. Connectez-vous au Wi-Fi de l'école avant de scanner.</p>
+</div>
+{% endblock %}

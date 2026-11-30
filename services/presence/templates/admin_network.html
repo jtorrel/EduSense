@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Réseau de l'école{% endblock %}
+{% block content %}
+<h1>Réseau de l'école</h1>
+<div class="card">
+  <dl class="facts">
+    <dt>Votre adresse IP</dt><dd><strong>{{ ip }}</strong></dd>
+    <dt>Reconnue comme école</dt><dd>{% if in_school %}<span class="badge present">oui</span>{% else %}<span class="badge absence_injustifiee">non</span>{% endif %}</dd>
+  </dl>
+</div>
+<div class="card">
+  <h2 style="margin-top:0">Réseaux configurés (RESEAUX_ECOLE)</h2>
+  {% if networks.is_empty() %}<p class="errors">Aucun : personne ne peut se déclarer présent.</p>{% else %}
+  <ul>{% for n in networks %}<li><code>{{ n }}</code></li>{% endfor %}</ul>{% endif %}
+  <p class="muted">Pour relever les IP : ouvrez cette page depuis le Wi-Fi étudiants (en IPv4, puis en IPv6 si le réseau en a), reportez l'adresse affichée dans <code>RESEAUX_ECOLE</code> (fichier <code>/srv/presence/app.env</code>), puis <code>edusense restart presence</code>.</p>
+</div>
+{% endblock %}
