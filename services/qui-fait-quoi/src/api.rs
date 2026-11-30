@@ -276,16 +276,10 @@ async fn charger_groupes(pool: &MySqlPool) -> Result<Vec<Groupe>, Erreur> {
     Ok(bruts
         .into_iter()
         .map(|b| {
-            let (g, inconnus) = Groupe::depuis(b);
+            let g = Groupe::depuis(b);
             if let Some(e) = &g.invalide {
                 signaler_une_fois(format!(
-                    "groupe {} « {} » invalide, il ne contiendra personne : {e}",
-                    g.id, g.nom
-                ));
-            }
-            if !inconnus.is_empty() {
-                signaler_une_fois(format!(
-                    "groupe {} « {} » : statuts inconnus ignorés {inconnus:?}",
+                    "groupe {} « {} » : queryEtudiant non reconnue, le groupe ne contiendra personne : {e}",
                     g.id, g.nom
                 ));
             }
@@ -303,6 +297,7 @@ async fn population(
     Ok(Population::new(
         erp::formations(pool, ids, periode).await?,
         erp::contrats(pool, ids, periode).await?,
+        erp::inscriptions(pool, ids, periode).await?,
     ))
 }
 
@@ -460,6 +455,7 @@ async fn groupes_etudiant(
                 "annee": f.annee,
                 "id_specialite": f.id_specialite,
                 "id_maison": f.id_maison,
+                "id_site": f.id_site,
                 "debut": iso_paris(f.depart),
                 "fin": f.fin.map(iso_paris),
             })

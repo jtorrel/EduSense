@@ -154,7 +154,7 @@ VPS EduSense                                            Serveur ERP (auto.norman
 - sa clé n'autorise que la redirection vers `127.0.0.1:3306`, et uniquement depuis l'IP du VPS ;
 - un utilisateur MySQL par service, en lecture seule et limité aux colonnes utiles (`qfq'@'127.0.0.1` pour QuiFaitQuoi).
 
-**Côté VPS EduSense** (une seule fois). La clé est déjà dans `/srv/tunnel-erp/cle`. Il reste à enregistrer l'empreinte du serveur ERP, puis à lancer le tunnel :
+**Côté VPS EduSense** (une seule fois). La clé est déjà dans `/srv/tunnel-erp/cle`. Commencez par mettre à jour `~/edusense-infra` sur le VPS (section D, « Mettre à jour l'outil ») : sinon le fichier `tunnel-erp/docker-compose.yml` n'y est pas. Il reste ensuite à enregistrer l'empreinte du serveur ERP, puis à lancer le tunnel :
 
 ```bash
 sudo ssh-keygen -F auto.normandiewebschool.fr -f /root/.ssh/known_hosts | grep -v '^#' | sudo tee /srv/tunnel-erp/known_hosts

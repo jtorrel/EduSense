@@ -16,7 +16,7 @@ Les dates des paramètres sont au format `AAAA-MM-JJ` ; celles des réponses en 
 | Route | Réponse | Limite |
 |---|---|---|
 | `GET /etudiants/{email}/activites?du=&au=` | Les activités d'un étudiant | 62 jours |
-| `GET /etudiants/{email}/groupes?date=` | Ses groupes à une date, avec le détail du calcul (formations, statut) | — |
+| `GET /etudiants/{email}/groupes?date=` | Ses groupes à une date, avec le détail du calcul : formations, `statut: {alternant, initial}` | — |
 | `GET /groupes/{id}/etudiants?date=` | Les étudiants d'un groupe à une date | — |
 | `GET /activites?du=&au=` | Toutes les activités, chacune avec ses étudiants | 7 jours |
 | `GET /activites/{seance\|prestation}/{id}/etudiants` | Les étudiants d'une activité | — |
@@ -37,7 +37,7 @@ Exemple :
 
 ```bash
 curl -H "Authorization: Bearer $CLE" \
-  "https://qfq.normandiewebschool.fr/etudiants/prenom.nom@normandiewebschool.fr/activites?du=2026-11-23&au=2026-11-27"
+  "https://qfq.normandieweb.school/etudiants/prenom.nom@normandiewebschool.fr/activites?du=2026-11-23&au=2026-11-27"
 ```
 
 ```json
@@ -55,12 +55,17 @@ curl -H "Authorization: Bearer $CLE" \
 ## Règles de calcul (résumé de la spec § 4)
 
 1. **Email → étudiant** : adresse école (`mail.idType = 1`) → `personnePhysique` → `profilEtudiant`. Tout ce qui est supprimé est ignoré.
-2. **Formation à la date D** : la ligne de `profilEtudiantFormationNWS` active ce jour-là (heure de Paris). Elle donne l'année, la spécialité et la maison.
-3. **Statut à la date D** : `Alternants` s'il existe un contrat actif non rompu (SFP compris), sinon `Initiaux`.
-4. **Groupes** : mêmes critères que `queryEtudiant` dans l'ERP, mais recalculés en Rust. Le SQL stocké n'est jamais exécuté.
-   - Une liste vide = pas de filtre.
-   - `Ertg` et `Externe` sont ignorés : un groupe qui n'a que ces statuts ne contient personne.
-   - Un groupe mal formé ne contient personne. Il est signalé une fois dans les journaux.
+2. **Formation à la date D** : la ligne de `profilEtudiantFormationNWS` active ce jour-là (heure de Paris). Elle donne l'année, la spécialité, la maison, le site et la date d'entrée.
+3. **Statut à la date D**, deux indicateurs indépendants :
+   - `alternant` : un contrat actif et non rompu dans `profilEtudiantAlternants` (SFP compris) ;
+   - `initial` : une inscription active dans `profilEtudiantInitiaux`.
+4. **Groupes** : la définition est `queryEtudiant`, que le service **lit** sans jamais l'exécuter. L'analyseur ne reconnaît que les formes générées par l'ERP :
+   - année, maison, spécialité, site ;
+   - bornes sur la date d'entrée (la promotion), à l'heure de Paris comme dans l'ERP ;
+   - `dateFin IS NULL` ;
+   - conditions « initial », « alternant », et ERTG (obsolète, personne).
+
+   `IN()` (liste vide) et une requête vide ne laissent passer personne, comme dans l'ERP. Une forme inconnue rend le groupe vide, et elle est signalée une fois dans les journaux. Les colonnes `listAnnee`, `listStatus`… ne sont pas utilisées : elles ne reflètent pas toujours la requête.
 5. **Activités** : un étudiant est concerné si l'un de ses groupes figure dans `listIdGroupes` **à la date de début de l'activité**. Un changement de groupe en cours de période est donc bien pris en compte.
 
 ## Configuration
@@ -99,18 +104,22 @@ Sans `TEST_ERP_DATABASE_URL`, ces tests sont ignorés. La CI GitHub les lance su
 Sur le VPS EduSense, une fois le tunnel vers l'ERP installé (`infra/README.md`, section E) :
 
 1. Publier : *Releases* → tag **`qui-fait-quoi/v1.0.0`** (attendre le vert dans *Actions*).
-2. DNS : enregistrement **A** `qfq` vers l'IP du VPS.
+2. DNS : dans la zone `normandieweb.school`, enregistrement **A** `qfq` vers l'IP du VPS.
 3. Sur le VPS :
    ```bash
-   edusense new qfq qfq.normandiewebschool.fr ghcr.io/jtorrel/qui-fait-quoi
+   edusense new qfq qfq.normandieweb.school ghcr.io/jtorrel/qui-fait-quoi
    nano /srv/qfq/app.env
    ```
-   `edusense new` prépare aussi une base MySQL et une clé de session, dont ce service ne se sert pas (sans effet). Ajoutez à la fin :
+   `edusense new` prépare aussi une base MySQL et une clé de session, dont ce service ne se sert pas (sans effet). Ajoutez à la fin la connexion à l'ERP (mot de passe de l'utilisateur MySQL `qfq`) :
    ```
    ERP_DATABASE_URL=mysql://qfq:MOT_DE_PASSE_QFQ@tunnel-erp:3306/auto?ssl-mode=disabled
-   API_KEYS=avis:<openssl rand -hex 24>
    ```
-4. `edusense deploy qfq v1.0.0`, puis vérifier avec `curl https://qfq.normandiewebschool.fr/health`.
+   puis générez et ajoutez la clé d'API du premier consommateur (la commande écrit la clé elle-même dans le fichier) :
+   ```bash
+   CLE=$(openssl rand -hex 24); echo "Clé pour avis : $CLE"
+   echo "API_KEYS=avis:$CLE" | sudo tee -a /srv/qfq/app.env >/dev/null
+   ```
+4. `edusense deploy qfq v1.0.0`, puis vérifier avec `curl https://qfq.normandieweb.school/health`.
 
 Les autres services du VPS peuvent appeler QuiFaitQuoi directement par le réseau Docker (`http://qfq:8080`), sans passer par Internet.
 

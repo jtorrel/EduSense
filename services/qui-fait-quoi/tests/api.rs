@@ -85,6 +85,14 @@ fn profils(v: &Value) -> Vec<i64> {
         .collect()
 }
 
+/// Statut renvoyé par /groupes : (alternant, initial).
+fn statut(v: &Value) -> (bool, bool) {
+    (
+        v["statut"]["alternant"].as_bool().unwrap(),
+        v["statut"]["initial"].as_bool().unwrap(),
+    )
+}
+
 fn groupes(v: &Value) -> Vec<i64> {
     v["groupes"]
         .as_array()
@@ -167,20 +175,17 @@ async fn groupes_recalcules_a_la_date_de_chaque_activite() {
         &format!("/etudiants/bruno.petit{E}/groupes?date=2026-09-10"),
     )
     .await;
-    assert_eq!(
-        (v["statut"].clone(), groupes(&v)),
-        (Value::from("Initiaux"), vec![3])
-    );
+    // Inscrit en initial jusqu'au 14/09.
+    assert_eq!((statut(&v), groupes(&v)), ((false, true), vec![3]));
     let (_, v) = appel(
         &app,
         &format!("/etudiants/bruno.petit{E}/groupes?date=2026-09-20"),
     )
     .await;
-    assert_eq!(
-        (v["statut"].clone(), groupes(&v)),
-        (Value::from("Alternants"), vec![2])
-    );
+    // Alternant à partir du 15/09.
+    assert_eq!((statut(&v), groupes(&v)), ((true, false), vec![2]));
     assert_eq!(v["formations"][0]["annee"], 2);
+    assert_eq!(v["formations"][0]["id_site"], 1);
     // En juin, il était en A1.
     let (_, v) = appel(
         &app,
@@ -189,7 +194,7 @@ async fn groupes_recalcules_a_la_date_de_chaque_activite() {
     .await;
     assert_eq!(groupes(&v), vec![1]);
 
-    // Chloé : alternante jusqu'à la rupture du 31/10, initiale ensuite.
+    // Chloé : alternante jusqu'à la rupture du 31/10, inscrite en initial à partir du 01/11.
     let (_, v) = appel(
         &app,
         &format!("/etudiants/chloe.durand{E}/activites?du=2026-10-26&au=2026-11-06"),
@@ -197,29 +202,31 @@ async fn groupes_recalcules_a_la_date_de_chaque_activite() {
     .await;
     assert_eq!(ids(&v), vec![1012, 1014]);
 
-    // David : contrat SFP = alternant.
+    // David : contrat SFP = alternant ; son inscription en initial est supprimée.
     let (_, v) = appel(
         &app,
         &format!("/etudiants/david.leroy{E}/groupes?date=2026-11-23"),
     )
     .await;
-    assert_eq!(
-        (v["statut"].clone(), groupes(&v)),
-        (Value::from("Alternants"), vec![2])
-    );
+    assert_eq!((statut(&v), groupes(&v)), ((true, false), vec![2]));
 
-    // Gaëlle : contrat supprimé, donc initiale ; maison 3 acceptée par le groupe 1.
+    // Gaëlle : contrat supprimé, inscrite en initial ; maison 3 acceptée par le groupe 1.
     let (_, v) = appel(
         &app,
         &format!("/etudiants/gaelle.laurent{E}/groupes?date=2026-11-23"),
     )
     .await;
-    assert_eq!(
-        (v["statut"].clone(), groupes(&v)),
-        (Value::from("Initiaux"), vec![1])
-    );
+    assert_eq!((statut(&v), groupes(&v)), ((false, true), vec![1]));
 
-    // Emma : A3 ; nom accentué lu dans une colonne latin1.
+    // Emma : A3 entrée le 1er septembre 2026 à 0 h (Paris) : promotion 2026 (groupe 7) et pas 2025
+    // (groupe 11, borne « < 2026-09-01 00:00:00 » à l'heure de Paris). Ni initiale ni alternante.
+    let (_, v) = appel(
+        &app,
+        &format!("/etudiants/emma.menard{E}/groupes?date=2026-11-23"),
+    )
+    .await;
+    assert_eq!((statut(&v), groupes(&v)), ((false, false), vec![7]));
+    // Nom accentué lu dans une colonne latin1 ; pas la séance 1016 (promotion 2025).
     let (_, v) = appel(
         &app,
         &format!("/etudiants/emma.menard{E}/activites?du=2026-11-23&au=2026-11-27"),
@@ -309,19 +316,23 @@ async fn etudiants_d_un_groupe() {
         "alice.martin@normandiewebschool.fr"
     );
 
-    // Groupes obsolète (Ertg), hors périmètre (Externe) : personne.
-    for id in [4, 5] {
+    // ERTG (obsolète), requête vide (Externe), listes « IN() », promotion 2025 : personne.
+    for id in [4, 5, 10, 11] {
         let (_, v) = appel(&app, &format!("/groupes/{id}/etudiants?date=2026-11-23")).await;
         assert_eq!(profils(&v["etudiants"]), Vec::<i64>::new(), "groupe {id}");
     }
-    // Groupe invalide : personne, avec un avertissement.
+    // Requête non reconnue : personne, avec un avertissement.
     let (_, v) = appel(&app, "/groupes/6/etudiants?date=2026-11-23").await;
     assert!(
         v["groupe"]["avertissement"]
             .as_str()
             .unwrap()
-            .contains("listAnnee")
+            .contains("couleur")
     );
+    assert_eq!(profils(&v["etudiants"]), Vec::<i64>::new());
+    // Promotion 2026 des A3 : Emma.
+    let (_, v) = appel(&app, "/groupes/7/etudiants?date=2026-11-23").await;
+    assert_eq!(profils(&v["etudiants"]), vec![5]);
     // Groupes archivé et supprimé : introuvables.
     for id in [8, 9, 999] {
         assert_eq!(
@@ -338,7 +349,7 @@ async fn activites_d_une_semaine() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(
         ids(&v),
-        vec![1011, 1001, 1010, 1002, 1015, 1003, 1006, 2001, 2003]
+        vec![1011, 1001, 1010, 1002, 1015, 1003, 1016, 1006, 2001, 2003]
     );
     let par_id = |id: i64| {
         v["activites"]
@@ -353,7 +364,7 @@ async fn activites_d_une_semaine() {
     // A2 le 24/11 : Chloé (initiale depuis la rupture, groupe 3), David (SFP, groupe 2), Bruno (groupe 2).
     assert_eq!(profils(&par_id(1002)["etudiants"]), vec![3, 4, 2]);
     // Sans groupe, ou seulement des groupes vides : aucun étudiant.
-    for id in [1006, 1015, 2003] {
+    for id in [1006, 1015, 1016, 2003] {
         assert_eq!(
             profils(&par_id(id)["etudiants"]),
             Vec::<i64>::new(),

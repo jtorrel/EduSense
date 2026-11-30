@@ -69,6 +69,16 @@ CREATE TABLE profilEtudiantAlternants (
   PRIMARY KEY (id), KEY idPhysique (idEtudiant)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
+CREATE TABLE profilEtudiantInitiaux (
+  id int(11) NOT NULL AUTO_INCREMENT,
+  supprime timestamp NULL DEFAULT NULL,
+  idEtudiant int(11) NOT NULL DEFAULT '0',
+  dateDepart timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  dateFin timestamp NULL DEFAULT NULL,
+  CoutFormation int(11) NOT NULL DEFAULT '0' COMMENT 'TTC',
+  PRIMARY KEY (id), KEY idEtudiant (idEtudiant)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
 CREATE TABLE planning_NWS_groupes (
   id int(11) NOT NULL AUTO_INCREMENT,
   supprime timestamp NULL DEFAULT NULL,

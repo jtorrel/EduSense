@@ -9,7 +9,7 @@ INSERT INTO personnePhysique (id, supprime, nom, prenom, noSecu) VALUES
  (102, NULL, 'PETIT',    'Bruno',  '1990000000002'),  -- A1 puis A2, alternant à partir du 15/09
  (103, NULL, 'DURAND',   'Chloé',  '2990000000003'),  -- A2, contrat rompu le 31/10
  (104, NULL, 'LEROY',    'David',  '1990000000004'),  -- A2, contrat SFP
- (105, NULL, 'MÉNARD',   'Emma',   '2990000000005'),  -- A3 (nom accentué dans une colonne latin1)
+ (105, NULL, 'MÉNARD',   'Emma',   '2990000000005'),  -- A3 promotion 2026, ni initiale ni alternante (nom accentué en latin1)
  (106, NULL, 'SIMON',    'Farid',  '1990000000006'),  -- profil étudiant supprimé
  (107, NULL, 'LAURENT',  'Gaëlle', '2990000000007'),  -- plusieurs emails, contrat supprimé
  (108, NULL, 'MICHEL',   'Hugo',   '1990000000008'),  -- formation terminée en juin
@@ -69,16 +69,30 @@ INSERT INTO profilEtudiantAlternants (id, supprime, idEtudiant, dateDepart, date
  (3, NULL, 4, '2026-08-31 22:00:00', NULL, NULL, 1, 'DOSSIER-SECRET-3'),
  (4, '2026-09-05 00:00:00', 7, '2026-08-31 22:00:00', NULL, NULL, 0, 'DOSSIER-SECRET-4');
 
-INSERT INTO planning_NWS_groupes (id, supprime, notion_id, notion_archived, nom, queryEtudiant, listAnnee, listStatus, listIdSpecialite, listIdMaison) VALUES
- (1, NULL, 'n1', 0, 'A1 - Groupe 1', '(…)', '1', 'Alternants,Initiaux,Ertg', '3', '1,3,2,4,0'),
- (2, NULL, 'n2', 0, 'A2 - Alternants', '(…)', '2', 'Alternants', '', ''),
- (3, NULL, 'n3', 0, 'A2 - Initiaux', '(…)', '2', 'Initiaux', '', ''),
- (4, NULL, 'n4', 0, 'A2 - ERTG', '(…)', '2', 'Ertg', '', ''),
- (5, NULL, 'n5', 0, 'Externes', '(…)', '', 'Externe', '', ''),
- (6, NULL, 'n6', 0, 'Groupe cassé', '(…)', '1,x', '', '', ''),
- (7, NULL, 'n7', 0, 'A3 2026', '(…)', '3', '', '', ''),
- (8, NULL, 'n8', 1, 'A1 archivé', '(…)', '1', '', '', ''),
- (9, '2026-01-01 00:00:00', 'n9', 0, 'A1 supprimé', '(…)', '1', '', '', '');
+-- queryEtudiant reprend les formes générées par l'ERP ; les colonnes de listes ne servent pas.
+INSERT INTO planning_NWS_groupes (id, supprime, notion_id, notion_archived, nom, queryEtudiant) VALUES
+ (1, NULL, 'n1', 0, 'A1 - Groupe 1', '(profilEtudiantFormationNWS.annee IN(1) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(3))'),
+ (2, NULL, 'n2', 0, 'A2 - Alternants', '(profilEtudiantFormationNWS.annee IN(2) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(5) AND (profilEtudiantAlternants.id IS NOT NULL AND profilEtudiantAlternants.ERTG=0))'),
+ (3, NULL, 'n3', 0, 'A2 - Initiaux', '(profilEtudiantFormationNWS.annee IN(2) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(5) AND (profilEtudiantInitiaux.id IS NOT NULL))'),
+ (4, NULL, 'n4', 0, 'A2 - ERTG', '(profilEtudiantFormationNWS.annee IN(2) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(5) AND (profilEtudiantAlternants.id IS NOT NULL AND profilEtudiantAlternants.ERTG=1))'),
+ (5, NULL, 'n5', 0, 'Externes', NULL),
+ (6, NULL, 'n6', 0, 'Groupe cassé', '(profilEtudiantFormationNWS.annee IN(1) AND profilEtudiantFormationNWS.couleur=''bleu'')'),
+ (7, NULL, 'n7', 0, 'A3 - 2026', '(profilEtudiantFormationNWS.dateDepart>="2026-06-01 00:00:00" AND profilEtudiantFormationNWS.dateDepart<"2027-09-01 00:00:00" AND profilEtudiantFormationNWS.dateFin IS NULL AND profilEtudiantFormationNWS.annee IN(3) AND profilEtudiantFormationNWS.idSpecialite IN(9) AND profilEtudiantFormationNWS.idSite=1)'),
+ (8, NULL, 'n8', 1, 'A1 archivé', '(profilEtudiantFormationNWS.annee IN(1) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(3))'),
+ (9, '2026-01-01 00:00:00', 'n9', 0, 'A1 supprimé', '(profilEtudiantFormationNWS.annee IN(1) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(3))'),
+ (10, NULL, 'n10', 0, 'Intervenant·e.s', '(profilEtudiantFormationNWS.annee IN() AND profilEtudiantFormationNWS.idMaison IN() AND profilEtudiantFormationNWS.idSpecialite IN())'),
+ (11, NULL, 'n11', 0, 'A3 - 2025', '(profilEtudiantFormationNWS.dateDepart>="2025-06-01 00:00:00" AND profilEtudiantFormationNWS.dateDepart<"2026-09-01 00:00:00" AND profilEtudiantFormationNWS.dateFin IS NULL AND profilEtudiantFormationNWS.annee IN(3) AND profilEtudiantFormationNWS.idSpecialite IN(9) AND profilEtudiantFormationNWS.idSite=1)');
+
+INSERT INTO profilEtudiantInitiaux (id, supprime, idEtudiant, dateDepart, dateFin, CoutFormation) VALUES
+ (1, NULL, 1, '2026-08-31 22:00:00', NULL, 7000),
+ (2, NULL, 2, '2025-08-31 22:00:00', '2026-09-14 21:59:59', 7000),  -- Bruno, avant son contrat
+ (3, NULL, 3, '2026-10-31 23:00:00', NULL, 7000),                   -- Chloé, après la rupture
+ (4, '2026-09-02 00:00:00', 4, '2026-08-31 22:00:00', NULL, 7000),  -- David : inscription supprimée
+ (5, NULL, 7, '2026-08-31 22:00:00', NULL, 7000),
+ (6, NULL, 9, '2026-08-31 22:00:00', NULL, 7000),
+ (7, NULL, 10, '2026-08-31 22:00:00', NULL, 7000),
+ (8, NULL, 12, '2026-08-31 22:00:00', NULL, 7000),
+ (9, NULL, 13, '2026-08-31 22:00:00', NULL, 7000);
 
 INSERT INTO planning_NWS_sceances (id, supprime, notion_id, notion_archived, listIdIntervenants, idSite, idType, listIdGroupes, dateStart, dateEnd, libelleAgenda, listIdSalles, UE, module) VALUES
  (1001, NULL, 's1', 0, '7', 1, 3, '1', '2026-11-23 08:00:00', '2026-11-23 11:30:00', 'Rust avancé', '3,4', 'UE1', 'Programmation'),
@@ -95,7 +109,8 @@ INSERT INTO planning_NWS_sceances (id, supprime, notion_id, notion_archived, lis
  (1012, NULL, 's12', 0, '', 1, 3, '2', '2026-10-30 08:00:00', '2026-10-30 10:00:00', 'A2 alternants (30/10)', '', NULL, NULL),
  (1013, NULL, 's13', 0, '', 1, 3, '2', '2026-11-02 08:00:00', '2026-11-02 10:00:00', 'A2 alternants (02/11)', '', NULL, NULL),
  (1014, NULL, 's14', 0, '', 1, 3, '3', '2026-11-02 13:00:00', '2026-11-02 15:00:00', 'A2 initiaux (02/11)', '', NULL, NULL),
- (1015, NULL, 's15', 0, '', 1, 3, '4,5,6', '2026-11-24 15:00:00', '2026-11-24 16:00:00', 'Groupes vides', '', NULL, NULL);
+ (1015, NULL, 's15', 0, '', 1, 3, '4,5,6,10', '2026-11-24 15:00:00', '2026-11-24 16:00:00', 'Groupes vides', '', NULL, NULL),
+ (1016, NULL, 's16', 0, '', 1, 3, '11', '2026-11-25 13:00:00', '2026-11-25 15:00:00', 'A3 promotion 2025', '', NULL, NULL);
 
 INSERT INTO planning_NWS_prestations (id, supprime, listIdIntervenants, idType, listIdGroupes, dateStart, duree, libelle, type) VALUES
  (2001, NULL, '9', 2, '1,7', '2026-11-27 09:00:00', 0, 'Jury de fin de module', 'Formation'),

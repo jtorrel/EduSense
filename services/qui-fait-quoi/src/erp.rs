@@ -8,7 +8,7 @@ use serde::Serialize;
 use sqlx::mysql::MySqlRow;
 use sqlx::{AssertSqlSafe, MySql, MySqlPool, QueryBuilder, Row};
 
-use crate::regles::{Contrat, Formation, GroupeBrut, Periode, entiers};
+use crate::regles::{Contrat, Formation, GroupeBrut, Inscription, Periode, entiers};
 
 pub type Resultat<T> = Result<T, sqlx::Error>;
 
@@ -59,7 +59,7 @@ pub async fn ping(pool: &MySqlPool) -> Resultat<()> {
 
 pub async fn groupes_actifs(pool: &MySqlPool) -> Resultat<Vec<GroupeBrut>> {
     let rows = sqlx::query(
-        "SELECT id, nom, listAnnee, listStatus, listIdSpecialite, listIdMaison
+        "SELECT id, nom, queryEtudiant
          FROM planning_NWS_groupes
          WHERE supprime IS NULL AND notion_archived = 0
          ORDER BY id",
@@ -71,10 +71,7 @@ pub async fn groupes_actifs(pool: &MySqlPool) -> Resultat<Vec<GroupeBrut>> {
             Ok(GroupeBrut {
                 id: r.try_get("id")?,
                 nom: r.try_get("nom")?,
-                list_annee: r.try_get("listAnnee")?,
-                list_status: r.try_get("listStatus")?,
-                list_id_specialite: r.try_get("listIdSpecialite")?,
-                list_id_maison: r.try_get("listIdMaison")?,
+                requete: r.try_get("queryEtudiant")?,
             })
         })
         .collect()
@@ -196,7 +193,7 @@ pub async fn formations(
         return Ok(Vec::new());
     }
     let mut q: QueryBuilder<MySql> = QueryBuilder::new(
-        "SELECT f.idEtudiant, f.dateDepart, f.dateFin, f.annee, f.idSpecialite, f.idMaison
+        "SELECT f.idEtudiant, f.dateDepart, f.dateFin, f.annee, f.idSpecialite, f.idMaison, f.idSite
          FROM profilEtudiantFormationNWS f
          JOIN profilEtudiant p ON p.id = f.idEtudiant AND p.supprime IS NULL
          WHERE f.supprime IS NULL AND f.dateDepart < ",
@@ -218,6 +215,7 @@ pub async fn formations(
                 annee: r.try_get("annee")?,
                 id_specialite: r.try_get("idSpecialite")?,
                 id_maison: r.try_get("idMaison")?,
+                id_site: r.try_get("idSite")?,
             })
         })
         .collect()
@@ -252,6 +250,39 @@ pub async fn contrats(
                 depart: r.try_get("dateDepart")?,
                 fin: r.try_get("dateFin")?,
                 rupture: r.try_get("dateRuptureContrat")?,
+            })
+        })
+        .collect()
+}
+
+/// Inscriptions en formation initiale qui recoupent la période.
+pub async fn inscriptions(
+    pool: &MySqlPool,
+    ids: Option<&[i32]>,
+    periode: &Periode,
+) -> Resultat<Vec<Inscription>> {
+    if ids.is_some_and(<[i32]>::is_empty) {
+        return Ok(Vec::new());
+    }
+    let mut q: QueryBuilder<MySql> = QueryBuilder::new(
+        "SELECT idEtudiant, dateDepart, dateFin
+         FROM profilEtudiantInitiaux
+         WHERE supprime IS NULL AND dateDepart < ",
+    );
+    q.push_bind(periode.fin());
+    q.push(" AND (dateFin IS NULL OR dateFin >= ");
+    q.push_bind(periode.debut());
+    q.push(")");
+    filtre_profils(&mut q, "idEtudiant", ids);
+    q.build()
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| {
+            Ok(Inscription {
+                id_profil: r.try_get("idEtudiant")?,
+                depart: r.try_get("dateDepart")?,
+                fin: r.try_get("dateFin")?,
             })
         })
         .collect()

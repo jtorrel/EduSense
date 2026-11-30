@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Europe::Paris;
 use serde::Serialize;
 
@@ -95,10 +95,6 @@ impl Periode {
             .take_while(|d| *d <= self.au)
             .map(Jour::new)
     }
-
-    pub fn contient(&self, d: NaiveDate) -> bool {
-        self.du <= d && d <= self.au
-    }
 }
 
 // ------------------------------------------------------------------ listes de l'ERP
@@ -135,6 +131,7 @@ pub struct Formation {
     pub annee: i32,
     pub id_specialite: i32,
     pub id_maison: i32,
+    pub id_site: i32,
 }
 
 /// Ligne de `profilEtudiantAlternants`.
@@ -153,10 +150,21 @@ impl Contrat {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Statut {
-    Alternants,
-    Initiaux,
+/// Ligne de `profilEtudiantInitiaux` (inscription en formation initiale).
+#[derive(Clone, Debug)]
+pub struct Inscription {
+    pub id_profil: i32,
+    pub depart: DateTime<Utc>,
+    pub fin: Option<DateTime<Utc>>,
+}
+
+/// Statut d'un étudiant un jour donné. Les deux peuvent être vrais (ou faux) en même temps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Statut {
+    /// Un contrat d'alternance actif (SFP compris).
+    pub alternant: bool,
+    /// Une inscription en formation initiale active.
+    pub initial: bool,
 }
 
 // ------------------------------------------------------------------ groupes (§ 4.4)
@@ -166,132 +174,298 @@ pub enum Statut {
 pub struct GroupeBrut {
     pub id: i32,
     pub nom: String,
-    pub list_annee: String,
-    pub list_status: String,
-    pub list_id_specialite: String,
-    pub list_id_maison: String,
+    /// `queryEtudiant` : la définition du groupe, écrite par l'ERP.
+    pub requete: Option<String>,
 }
 
-/// Un critère : pas de filtre, ou une liste de valeurs acceptées (vide = personne).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Filtre<T: Ord> {
-    Tous,
-    Parmi(BTreeSet<T>),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Comparaison {
+    Egal,
+    Inf,
+    InfEgal,
+    Sup,
+    SupEgal,
 }
 
-impl<T: Ord> Filtre<T> {
-    pub fn accepte(&self, v: &T) -> bool {
+impl Comparaison {
+    fn teste<T: PartialOrd>(self, a: T, b: T) -> bool {
         match self {
-            Filtre::Tous => true,
-            Filtre::Parmi(set) => set.contains(v),
+            Comparaison::Egal => a == b,
+            Comparaison::Inf => a < b,
+            Comparaison::InfEgal => a <= b,
+            Comparaison::Sup => a > b,
+            Comparaison::SupEgal => a >= b,
         }
     }
 }
 
-/// Statuts connus mais volontairement ignorés : obsolète (Ertg) et hors périmètre (Externe).
-const STATUTS_IGNORES: [&str; 2] = ["ertg", "externe"];
+/// Une condition de `queryEtudiant`, lue par l'analyseur strict.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Condition {
+    /// `annee IN(…)` : une liste vide (`IN()`) ne laisse passer personne, comme dans l'ERP.
+    Annee(BTreeSet<i32>),
+    Maison(BTreeSet<i32>),
+    Specialite(BTreeSet<i32>),
+    Site(BTreeSet<i32>),
+    /// `dateDepart >= "…"` : date d'entrée en formation (la promotion).
+    Depart(Comparaison, DateTime<Utc>),
+    /// `dateFin IS NULL` : formation non terminée à la date demandée.
+    FormationEnCours,
+    /// `(profilEtudiantInitiaux.id IS NOT NULL)`
+    Initial,
+    /// `(profilEtudiantAlternants.id IS NOT NULL AND profilEtudiantAlternants.ERTG=0)`
+    Alternant,
+    /// Condition jamais remplie : requête vide (groupes « Externe »), statut ERTG obsolète.
+    Jamais(&'static str),
+}
+
+const FORMATION: &str = "profilEtudiantFormationNWS.";
+
+fn normaliser(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Vrai si la première parenthèse ouvrante est fermée par le dernier caractère.
+fn entre_parentheses(s: &str) -> bool {
+    if !(s.starts_with('(') && s.ends_with(')')) {
+        return false;
+    }
+    let mut prof = 0i32;
+    let mut guillemet: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        match (guillemet, c) {
+            (Some(g), c) if c == g => guillemet = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => guillemet = Some(c),
+            (None, '(') => prof += 1,
+            (None, ')') => {
+                prof -= 1;
+                if prof == 0 && i != s.len() - 1 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    prof == 0
+}
+
+fn sans_parentheses(s: &str) -> &str {
+    let s = s.trim();
+    if entre_parentheses(s) {
+        sans_parentheses(&s[1..s.len() - 1])
+    } else {
+        s
+    }
+}
+
+/// Découpe sur les AND de premier niveau (hors parenthèses et guillemets). Refuse les OR.
+fn decouper_and(s: &str) -> Result<Vec<&str>, String> {
+    let octets = s.as_bytes();
+    let mut morceaux = Vec::new();
+    let (mut prof, mut guillemet, mut debut) = (0i32, None::<u8>, 0usize);
+    let mot_a = |i: usize, mot: &str| {
+        octets.len() >= i + mot.len()
+            && octets[i..i + mot.len()].eq_ignore_ascii_case(mot.as_bytes())
+    };
+    let mut i = 0;
+    while i < octets.len() {
+        let c = octets[i];
+        match guillemet {
+            Some(g) if c == g => guillemet = None,
+            Some(_) => {}
+            None => match c {
+                b'"' | b'\'' => guillemet = Some(c),
+                b'(' => prof += 1,
+                b')' => prof -= 1,
+                b' ' if prof == 0 && mot_a(i, " AND ") => {
+                    morceaux.push(&s[debut..i]);
+                    i += 5;
+                    debut = i;
+                    continue;
+                }
+                b' ' if prof == 0 && mot_a(i, " OR ") => {
+                    return Err("« OR » n'est pas pris en charge".into());
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    if prof != 0 || guillemet.is_some() {
+        return Err("parenthèses ou guillemets non équilibrés".into());
+    }
+    morceaux.push(&s[debut..]);
+    Ok(morceaux.into_iter().map(str::trim).collect())
+}
+
+/// Date littérale de l'ERP (`"2026-09-01 00:00:00"`), interprétée à l'heure de Paris :
+/// MySQL y suit le fuseau du système (CET).
+fn lire_date_erp(v: &str) -> Result<DateTime<Utc>, String> {
+    let brut = v.trim().trim_matches(|c| c == '"' || c == '\'');
+    let locale = NaiveDateTime::parse_from_str(brut, "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| {
+            NaiveDate::parse_from_str(brut, "%Y-%m-%d")
+                .map(|d| d.and_hms_opt(0, 0, 0).expect("minuit"))
+        })
+        .map_err(|_| format!("date non reconnue « {v} »"))?;
+    Paris
+        .from_local_datetime(&locale)
+        .earliest()
+        .map(|t| t.with_timezone(&Utc))
+        .ok_or_else(|| format!("heure inexistante à Paris « {v} »"))
+}
+
+/// Sépare un opérateur de comparaison en tête de chaîne.
+fn lire_comparaison(s: &str) -> Option<(Comparaison, &str)> {
+    for (op, c) in [
+        (">=", Comparaison::SupEgal),
+        ("<=", Comparaison::InfEgal),
+        (">", Comparaison::Sup),
+        ("<", Comparaison::Inf),
+        ("=", Comparaison::Egal),
+    ] {
+        if let Some(reste) = s.strip_prefix(op) {
+            return Some((c, reste.trim()));
+        }
+    }
+    None
+}
+
+/// `IN(1,2)` ou `=3` : ensemble d'entiers.
+fn lire_ensemble(s: &str) -> Result<BTreeSet<i32>, String> {
+    let s = s.trim();
+    if s.len() >= 2 && s[..2].eq_ignore_ascii_case("IN") {
+        let liste = s[2..].trim();
+        if entre_parentheses(liste) {
+            return entiers_stricts(&liste[1..liste.len() - 1]);
+        }
+    } else if let Some((Comparaison::Egal, v)) = lire_comparaison(s) {
+        return entiers_stricts(v);
+    }
+    Err(format!("liste non reconnue « {s} »"))
+}
+
+/// Une condition entre parenthèses portant sur le statut.
+fn lire_statut(terme: &str) -> Result<Condition, String> {
+    let parties: Vec<String> = decouper_and(sans_parentheses(terme))?
+        .into_iter()
+        .map(|p| {
+            normaliser(p)
+                .replace(" = ", "=")
+                .replace(" =", "=")
+                .replace("= ", "=")
+        })
+        .collect();
+    let parties: Vec<&str> = parties.iter().map(String::as_str).collect();
+    match parties.as_slice() {
+        ["profilEtudiantInitiaux.id IS NOT NULL"] => Ok(Condition::Initial),
+        ["profilEtudiantAlternants.id IS NOT NULL"]
+        | [
+            "profilEtudiantAlternants.id IS NOT NULL",
+            "profilEtudiantAlternants.ERTG=0",
+        ] => Ok(Condition::Alternant),
+        [
+            "profilEtudiantAlternants.id IS NOT NULL",
+            "profilEtudiantAlternants.ERTG=1",
+        ] => Ok(Condition::Jamais("statut ERTG obsolète")),
+        _ => Err(format!(
+            "condition de statut non reconnue « {} »",
+            normaliser(terme)
+        )),
+    }
+}
+
+fn lire_terme(terme: &str) -> Result<Condition, String> {
+    if terme.starts_with('(') {
+        return lire_statut(terme);
+    }
+    let reste = terme
+        .strip_prefix(FORMATION)
+        .ok_or_else(|| format!("condition non reconnue « {} »", normaliser(terme)))?;
+    let fin_champ = reste
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(reste.len());
+    let (champ, op) = (&reste[..fin_champ], reste[fin_champ..].trim());
+    let inconnue = || format!("condition non reconnue « {} »", normaliser(terme));
+    match champ {
+        "annee" => lire_ensemble(op).map(Condition::Annee),
+        "idMaison" => lire_ensemble(op).map(Condition::Maison),
+        "idSpecialite" => lire_ensemble(op).map(Condition::Specialite),
+        "idSite" => lire_ensemble(op).map(Condition::Site),
+        "dateDepart" => {
+            let (c, v) = lire_comparaison(op).ok_or_else(inconnue)?;
+            Ok(Condition::Depart(c, lire_date_erp(v)?))
+        }
+        "dateFin" if normaliser(op).eq_ignore_ascii_case("IS NULL") => {
+            Ok(Condition::FormationEnCours)
+        }
+        _ => Err(inconnue()),
+    }
+}
+
+/// Lit `queryEtudiant`. Seules les formes générées par l'ERP sont acceptées : toute autre forme
+/// est une erreur (le groupe sera alors considéré comme vide et signalé), jamais devinée.
+pub fn lire_requete(requete: &str) -> Result<Vec<Condition>, String> {
+    let r = requete.trim();
+    if r.is_empty() {
+        return Ok(vec![Condition::Jamais("requête vide")]);
+    }
+    decouper_and(sans_parentheses(r))?
+        .into_iter()
+        .map(lire_terme)
+        .collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct Groupe {
     pub id: i32,
     pub nom: String,
-    pub annees: Filtre<i32>,
-    pub maisons: Filtre<i32>,
-    pub specialites: Filtre<i32>,
-    pub statuts: Filtre<Statut>,
-    /// Raison pour laquelle le groupe est invalide (il ne contient alors personne).
+    pub conditions: Vec<Condition>,
+    /// Raison pour laquelle la requête n'a pas pu être lue (le groupe ne contient alors personne).
     pub invalide: Option<String>,
 }
 
-fn filtre_numerique(s: &str) -> Result<Filtre<i32>, String> {
-    let set = entiers_stricts(s)?;
-    Ok(if set.is_empty() {
-        Filtre::Tous
-    } else {
-        Filtre::Parmi(set)
-    })
-}
-
-/// Lit `listStatus`. Renvoie aussi les valeurs inconnues (à signaler dans les journaux).
-fn filtre_statuts(s: &str) -> (Filtre<Statut>, Vec<String>) {
-    let mut vus = 0;
-    let mut set = BTreeSet::new();
-    let mut inconnus = Vec::new();
-    for t in elements(s) {
-        vus += 1;
-        match t.to_lowercase().as_str() {
-            "alternants" => {
-                set.insert(Statut::Alternants);
-            }
-            "initiaux" => {
-                set.insert(Statut::Initiaux);
-            }
-            x if STATUTS_IGNORES.contains(&x) => {}
-            _ => inconnus.push(t.to_string()),
+impl Groupe {
+    pub fn depuis(brut: GroupeBrut) -> Groupe {
+        let (conditions, invalide) = match lire_requete(brut.requete.as_deref().unwrap_or("")) {
+            Ok(c) => (c, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        Groupe {
+            id: brut.id,
+            nom: brut.nom,
+            conditions,
+            invalide,
         }
     }
-    // Liste vide = pas de filtre. Liste non vide sans statut reconnu = personne (Parmi(∅)).
-    let filtre = if vus == 0 {
-        Filtre::Tous
-    } else {
-        Filtre::Parmi(set)
-    };
-    (filtre, inconnus)
-}
 
-impl Groupe {
-    /// Lit un groupe de l'ERP. Les valeurs de statut inconnues sont renvoyées pour être signalées.
-    pub fn depuis(brut: GroupeBrut) -> (Groupe, Vec<String>) {
-        let (statuts, inconnus) = filtre_statuts(&brut.list_status);
-        let numeriques = (|| {
-            Ok::<_, String>((
-                filtre_numerique(&brut.list_annee).map_err(|e| format!("listAnnee : {e}"))?,
-                filtre_numerique(&brut.list_id_maison)
-                    .map_err(|e| format!("listIdMaison : {e}"))?,
-                filtre_numerique(&brut.list_id_specialite)
-                    .map_err(|e| format!("listIdSpecialite : {e}"))?,
-            ))
-        })();
-        let groupe = match numeriques {
-            Ok((annees, maisons, specialites)) => Groupe {
-                id: brut.id,
-                nom: brut.nom,
-                annees,
-                maisons,
-                specialites,
-                statuts,
-                invalide: None,
-            },
-            Err(e) => Groupe {
-                id: brut.id,
-                nom: brut.nom,
-                annees: Filtre::Parmi(BTreeSet::new()),
-                maisons: Filtre::Parmi(BTreeSet::new()),
-                specialites: Filtre::Parmi(BTreeSet::new()),
-                statuts: Filtre::Parmi(BTreeSet::new()),
-                invalide: Some(e),
-            },
-        };
-        (groupe, inconnus)
-    }
-
-    /// § 4.4 : la formation et le statut vérifient-ils tous les critères ?
-    pub fn accepte(&self, f: &Formation, statut: Statut) -> bool {
+    /// § 4.4 : la formation et le statut vérifient-ils toutes les conditions ce jour-là ?
+    pub fn accepte(&self, f: &Formation, statut: Statut, jour: &Jour) -> bool {
         self.invalide.is_none()
-            && self.annees.accepte(&f.annee)
-            && self.maisons.accepte(&f.id_maison)
-            && self.specialites.accepte(&f.id_specialite)
-            && self.statuts.accepte(&statut)
+            && self.conditions.iter().all(|c| match c {
+                Condition::Annee(s) => s.contains(&f.annee),
+                Condition::Maison(s) => s.contains(&f.id_maison),
+                Condition::Specialite(s) => s.contains(&f.id_specialite),
+                Condition::Site(s) => s.contains(&f.id_site),
+                Condition::Depart(cmp, t) => cmp.teste(f.depart, *t),
+                Condition::FormationEnCours => f.fin.is_none_or(|x| x >= jour.debut),
+                Condition::Initial => statut.initial,
+                Condition::Alternant => statut.alternant,
+                Condition::Jamais(_) => false,
+            })
     }
 }
 
 // ------------------------------------------------------------------ population
 
-/// Formations et contrats d'un ensemble d'étudiants, pour calculer leurs groupes jour par jour.
+/// Formations, contrats et inscriptions d'un ensemble d'étudiants, pour calculer leurs groupes
+/// jour par jour.
 #[derive(Default, Debug)]
 pub struct Population {
     formations: HashMap<i32, Vec<Formation>>,
     contrats: HashMap<i32, Vec<Contrat>>,
+    inscriptions: HashMap<i32, Vec<Inscription>>,
 }
 
 /// Situation d'un étudiant un jour donné.
@@ -302,13 +476,20 @@ pub struct Situation<'a> {
 }
 
 impl Population {
-    pub fn new(formations: Vec<Formation>, contrats: Vec<Contrat>) -> Population {
+    pub fn new(
+        formations: Vec<Formation>,
+        contrats: Vec<Contrat>,
+        inscriptions: Vec<Inscription>,
+    ) -> Population {
         let mut p = Population::default();
         for f in formations {
             p.formations.entry(f.id_profil).or_default().push(f);
         }
         for c in contrats {
             p.contrats.entry(c.id_profil).or_default().push(c);
+        }
+        for i in inscriptions {
+            p.inscriptions.entry(i.id_profil).or_default().push(i);
         }
         p
     }
@@ -328,14 +509,15 @@ impl Population {
                     .collect()
             })
             .unwrap_or_default();
-        let alternant = self
-            .contrats
-            .get(&id_profil)
-            .is_some_and(|v| v.iter().any(|c| c.actif(jour)));
-        let statut = if alternant {
-            Statut::Alternants
-        } else {
-            Statut::Initiaux
+        let statut = Statut {
+            alternant: self
+                .contrats
+                .get(&id_profil)
+                .is_some_and(|v| v.iter().any(|c| c.actif(jour))),
+            initial: self
+                .inscriptions
+                .get(&id_profil)
+                .is_some_and(|v| v.iter().any(|i| recouvre(i.depart, i.fin, jour))),
         };
         Situation { formations, statut }
     }
@@ -350,7 +532,7 @@ impl Population {
         let s = self.situation(id_profil, jour);
         groupes
             .iter()
-            .filter(|g| s.formations.iter().any(|f| g.accepte(f, s.statut)))
+            .filter(|g| s.formations.iter().any(|f| g.accepte(f, s.statut, jour)))
             .map(|g| g.id)
             .collect()
     }
@@ -408,15 +590,12 @@ mod tests {
     fn t(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
     }
-    fn brut(list_annee: &str, list_status: &str, spe: &str, maison: &str) -> GroupeBrut {
-        GroupeBrut {
-            id: 1,
-            nom: "G".into(),
-            list_annee: list_annee.into(),
-            list_status: list_status.into(),
-            list_id_specialite: spe.into(),
-            list_id_maison: maison.into(),
-        }
+    fn groupe(id: i32, requete: &str) -> Groupe {
+        Groupe::depuis(GroupeBrut {
+            id,
+            nom: format!("G{id}"),
+            requete: Some(requete.into()),
+        })
     }
     fn formation(
         id_profil: i32,
@@ -424,7 +603,6 @@ mod tests {
         fin: Option<&str>,
         annee: i32,
         spe: i32,
-        maison: i32,
     ) -> Formation {
         Formation {
             id_profil,
@@ -432,9 +610,31 @@ mod tests {
             fin: fin.map(t),
             annee,
             id_specialite: spe,
-            id_maison: maison,
+            id_maison: 0,
+            id_site: 1,
         }
     }
+    const INITIAL: Statut = Statut {
+        alternant: false,
+        initial: true,
+    };
+    const ALTERNANT: Statut = Statut {
+        alternant: true,
+        initial: false,
+    };
+    const AUCUN: Statut = Statut {
+        alternant: false,
+        initial: false,
+    };
+
+    // Formes réelles de queryEtudiant (copiées de l'ERP, novembre 2026).
+    const ANCIENNE: &str = "(profilEtudiantFormationNWS.annee IN(1) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(3))";
+    const ALTERNANTS: &str = "(profilEtudiantFormationNWS.annee IN(2) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(2,1,5,4) AND (profilEtudiantAlternants.id IS NOT NULL AND profilEtudiantAlternants.ERTG=0))";
+    const ERTG: &str = "(profilEtudiantFormationNWS.annee IN(2) AND profilEtudiantFormationNWS.idMaison IN(1,3,2,4,0) AND profilEtudiantFormationNWS.idSpecialite IN(2,1,5,4) AND (profilEtudiantAlternants.id IS NOT NULL AND profilEtudiantAlternants.ERTG=1))";
+    const VIDE: &str = "(profilEtudiantFormationNWS.annee IN() AND profilEtudiantFormationNWS.idMaison IN() AND profilEtudiantFormationNWS.idSpecialite IN())";
+    const PROMO_2025: &str = r#"(profilEtudiantFormationNWS.dateDepart>="2025-06-01 00:00:00" AND profilEtudiantFormationNWS.dateDepart<"2026-09-01 00:00:00" AND profilEtudiantFormationNWS.dateFin IS NULL AND profilEtudiantFormationNWS.annee IN(4) AND profilEtudiantFormationNWS.idSpecialite IN(16) AND profilEtudiantFormationNWS.idSite=1)"#;
+    const PROMO_2026: &str = r#"(profilEtudiantFormationNWS.dateDepart>="2026-06-01 00:00:00" AND profilEtudiantFormationNWS.dateDepart<"2027-09-01 00:00:00" AND profilEtudiantFormationNWS.dateFin IS NULL AND profilEtudiantFormationNWS.annee IN(4) AND profilEtudiantFormationNWS.idSpecialite IN(15,16) AND profilEtudiantFormationNWS.idSite=1)"#;
+    const INITIAUX_2026: &str = r#"(profilEtudiantFormationNWS.dateDepart>="2026-06-01 00:00:00" AND profilEtudiantFormationNWS.dateDepart<"2027-09-01 00:00:00" AND profilEtudiantFormationNWS.dateFin IS NULL AND profilEtudiantFormationNWS.annee IN(1) AND profilEtudiantFormationNWS.idSpecialite IN(3,2,16,15,12) AND (profilEtudiantInitiaux.id IS NOT NULL) AND profilEtudiantFormationNWS.idSite=1)"#;
 
     #[test]
     fn jours_a_paris_hiver_ete_et_changement_d_heure() {
@@ -450,7 +650,6 @@ mod tests {
 
     #[test]
     fn jour_paris_et_format_iso() {
-        // 23 h 30 UTC le 23/11 = 0 h 30 à Paris le 24/11.
         assert_eq!(jour_paris(t("2026-11-23T23:30:00Z")), d("2026-11-24"));
         assert_eq!(
             iso_paris(t("2026-11-23T08:00:00Z")),
@@ -465,13 +664,9 @@ mod tests {
     #[test]
     fn recouvrement_aux_bornes() {
         let j = Jour::new(d("2026-11-23"));
-        // Commence dans la journée, sans fin.
         assert!(recouvre(t("2026-11-23T10:00:00Z"), None, &j));
-        // Commence à la fin du jour (exclue) : non.
         assert!(!recouvre(j.fin, None, &j));
-        // Se termine pile au début du jour : oui (fin ≥ début).
         assert!(recouvre(t("2026-01-01T00:00:00Z"), Some(j.debut), &j));
-        // Se termine juste avant : non.
         assert!(!recouvre(
             t("2026-01-01T00:00:00Z"),
             Some(j.debut - chrono::Duration::seconds(1)),
@@ -501,51 +696,114 @@ mod tests {
     }
 
     #[test]
-    fn statuts_vides_reconnus_ignores() {
-        assert_eq!(filtre_statuts("").0, Filtre::Tous);
+    fn lecture_des_formes_reelles_de_queryetudiant() {
         assert_eq!(
-            filtre_statuts("Alternants,Initiaux,Ertg").0,
-            Filtre::Parmi(BTreeSet::from([Statut::Alternants, Statut::Initiaux]))
+            lire_requete(ANCIENNE).unwrap(),
+            vec![
+                Condition::Annee(BTreeSet::from([1])),
+                Condition::Maison(BTreeSet::from([0, 1, 2, 3, 4])),
+                Condition::Specialite(BTreeSet::from([3])),
+            ]
         );
-        // Ertg seul, Externe seul : le groupe ne contient personne.
-        assert_eq!(filtre_statuts("Ertg").0, Filtre::Parmi(BTreeSet::new()));
-        assert_eq!(filtre_statuts("Externe").0, Filtre::Parmi(BTreeSet::new()));
-        // Valeur inconnue : signalée.
-        let (f, inconnus) = filtre_statuts("Initiaux,Bizarre");
-        assert_eq!(f, Filtre::Parmi(BTreeSet::from([Statut::Initiaux])));
-        assert_eq!(inconnus, vec!["Bizarre".to_string()]);
+        assert_eq!(
+            lire_requete(ALTERNANTS).unwrap().last(),
+            Some(&Condition::Alternant)
+        );
+        assert!(matches!(
+            lire_requete(ERTG).unwrap().last(),
+            Some(Condition::Jamais(_))
+        ));
+        assert_eq!(
+            lire_requete(VIDE).unwrap()[0],
+            Condition::Annee(BTreeSet::new())
+        );
+        assert_eq!(
+            lire_requete("").unwrap(),
+            vec![Condition::Jamais("requête vide")]
+        );
+        // Bornes de promotion à l'heure de Paris : 1er juin 0 h = 31 mai 22 h UTC.
+        assert_eq!(
+            lire_requete(PROMO_2025).unwrap(),
+            vec![
+                Condition::Depart(Comparaison::SupEgal, t("2025-05-31T22:00:00Z")),
+                Condition::Depart(Comparaison::Inf, t("2026-08-31T22:00:00Z")),
+                Condition::FormationEnCours,
+                Condition::Annee(BTreeSet::from([4])),
+                Condition::Specialite(BTreeSet::from([16])),
+                Condition::Site(BTreeSet::from([1])),
+            ]
+        );
+        assert!(
+            lire_requete(INITIAUX_2026)
+                .unwrap()
+                .contains(&Condition::Initial)
+        );
+    }
+
+    #[test]
+    fn formes_inconnues_refusees() {
+        for r in [
+            "(profilEtudiantFormationNWS.annee IN(1) OR profilEtudiantFormationNWS.annee IN(2))",
+            "(profilEtudiantFormationNWS.annee IN(1) AND personnePhysique.nom='X')",
+            "(profilEtudiantFormationNWS.idMaison IN(1,x))",
+            "(profilEtudiantFormationNWS.dateDepart>=\"hier\")",
+            "(profilEtudiantFormationNWS.annee IN(1) AND (profilEtudiantAlternants.SFP=1))",
+            "(profilEtudiantFormationNWS.annee IN(1)",
+            "(1=1); DROP TABLE mail",
+        ] {
+            assert!(lire_requete(r).is_err(), "{r}");
+            let g = groupe(9, r);
+            assert!(g.invalide.is_some());
+            assert!(!g.accepte(
+                &formation(1, "2026-08-31T22:00:00Z", None, 1, 3),
+                INITIAL,
+                &Jour::new(d("2026-11-23"))
+            ));
+        }
     }
 
     #[test]
     fn criteres_d_un_groupe() {
-        let f = formation(1, "2026-09-01T00:00:00Z", None, 1, 3, 0);
-        let (g, _) = Groupe::depuis(brut("1", "Alternants,Initiaux,Ertg", "3", "1,3,2,4,0"));
-        assert!(g.accepte(&f, Statut::Initiaux));
-        assert!(g.accepte(&f, Statut::Alternants));
-        // Liste vide = pas de filtre.
-        let (tous, _) = Groupe::depuis(brut("", "", "", ""));
-        assert!(tous.accepte(&f, Statut::Initiaux));
-        // Mauvaise année, mauvais statut.
+        let jour = Jour::new(d("2026-11-23"));
+        // Lola : A4, spécialité 16, entrée le 1er septembre 2026 à 0 h (heure de Paris).
+        let lola = formation(1, "2026-08-31T22:00:00Z", None, 4, 16);
+        assert!(groupe(145, PROMO_2026).accepte(&lola, ALTERNANT, &jour));
         assert!(
-            !Groupe::depuis(brut("2", "", "", ""))
-                .0
-                .accepte(&f, Statut::Initiaux)
+            !groupe(125, PROMO_2025).accepte(&lola, ALTERNANT, &jour),
+            "promotion 2025 : non"
         );
         assert!(
-            !Groupe::depuis(brut("", "Alternants", "", ""))
-                .0
-                .accepte(&f, Statut::Initiaux)
+            !groupe(7, VIDE).accepte(&lola, ALTERNANT, &jour),
+            "IN() : personne"
         );
-        // Groupe obsolète : personne.
         assert!(
-            !Groupe::depuis(brut("", "Ertg", "", ""))
-                .0
-                .accepte(&f, Statut::Alternants)
+            !groupe(5, "").accepte(&lola, ALTERNANT, &jour),
+            "requête vide : personne"
         );
-        // Groupe invalide : personne, avec une raison.
-        let (invalide, _) = Groupe::depuis(brut("1,x", "", "", ""));
-        assert!(invalide.invalide.as_deref().unwrap().contains("listAnnee"));
-        assert!(!invalide.accepte(&f, Statut::Initiaux));
+
+        let a1 = formation(2, "2026-08-31T22:00:00Z", None, 1, 3);
+        let initiaux = groupe(130, INITIAUX_2026);
+        assert!(initiaux.accepte(&a1, INITIAL, &jour));
+        assert!(!initiaux.accepte(&a1, ALTERNANT, &jour));
+        assert!(!initiaux.accepte(&a1, AUCUN, &jour));
+        assert!(
+            groupe(3, ANCIENNE).accepte(&a1, AUCUN, &jour),
+            "sans condition de statut"
+        );
+
+        let a2 = formation(3, "2026-08-31T22:00:00Z", None, 2, 5);
+        assert!(groupe(19, ALTERNANTS).accepte(&a2, ALTERNANT, &jour));
+        assert!(!groupe(19, ALTERNANTS).accepte(&a2, INITIAL, &jour));
+        assert!(
+            !groupe(1, ERTG).accepte(&a2, ALTERNANT, &jour),
+            "ERTG : personne"
+        );
+
+        // Site : le groupe 2025 exige idSite = 1.
+        let mut site2 = formation(4, "2025-08-31T22:00:00Z", None, 4, 16);
+        assert!(groupe(125, PROMO_2025).accepte(&site2, AUCUN, &jour));
+        site2.id_site = 2;
+        assert!(!groupe(125, PROMO_2025).accepte(&site2, AUCUN, &jour));
     }
 
     #[test]
@@ -567,7 +825,7 @@ mod tests {
 
     #[test]
     fn groupes_recalcules_chaque_jour() {
-        // Bruno : A1 jusqu'au 31/08, A2 ensuite ; alternant à partir du 15/09.
+        // Bruno : A1 jusqu'au 31/08, A2 ensuite ; initial jusqu'au 14/09, alternant ensuite.
         let pop = Population::new(
             vec![
                 formation(
@@ -576,9 +834,8 @@ mod tests {
                     Some("2026-08-31T21:59:59Z"),
                     1,
                     3,
-                    1,
                 ),
-                formation(2, "2026-08-31T22:00:00Z", None, 2, 5, 1),
+                formation(2, "2026-08-31T22:00:00Z", None, 2, 5),
             ],
             vec![Contrat {
                 id_profil: 2,
@@ -586,28 +843,25 @@ mod tests {
                 fin: None,
                 rupture: None,
             }],
+            vec![Inscription {
+                id_profil: 2,
+                depart: t("2025-08-31T22:00:00Z"),
+                fin: Some(t("2026-09-14T21:59:59Z")),
+            }],
         );
-        let groupes: Vec<Groupe> = [
-            (10, brut("1", "", "", "")),
-            (20, brut("2", "Alternants", "", "")),
-            (30, brut("2", "Initiaux", "", "")),
-        ]
-        .into_iter()
-        .map(|(id, mut b)| {
-            b.id = id;
-            Groupe::depuis(b).0
-        })
-        .collect();
-
+        let groupes =
+            vec![
+            groupe(10, ANCIENNE),
+            groupe(20, ALTERNANTS),
+            groupe(30, &ALTERNANTS.replace(
+                "(profilEtudiantAlternants.id IS NOT NULL AND profilEtudiantAlternants.ERTG=0)",
+                "(profilEtudiantInitiaux.id IS NOT NULL)",
+            )),
+        ];
         let g = |jour: &str| pop.groupes_du_profil(2, &groupes, &Jour::new(d(jour)));
         assert_eq!(g("2026-06-15"), BTreeSet::from([10]));
         assert_eq!(g("2026-09-10"), BTreeSet::from([30]));
         assert_eq!(g("2026-09-20"), BTreeSet::from([20]));
-        assert!(
-            Population::default()
-                .groupes_du_profil(2, &groupes, &Jour::new(d("2026-09-20")))
-                .is_empty()
-        );
 
         let index = pop.index_du_jour(&groupes, &Jour::new(d("2026-09-20")));
         assert_eq!(membres(&index, &[20, 30, 99]), BTreeSet::from([2]));
