@@ -1,0 +1,37 @@
+# Tunnel SSH vers la base de l'ERP (auto.normandiewebschool.fr), partagé par les services EduSense.
+# À copier dans /srv/tunnel-erp/ (voir infra/README.md, section E).
+# Les services s'y connectent par  tunnel-erp:3306  (réseau Docker « edusense »).
+#
+# Côté ERP : compte « edusense-tunnel », sans shell ni mot de passe ; sa clé n'autorise que la
+# redirection vers 127.0.0.1:3306, et seulement depuis l'IP de ce VPS.
+# Si la connexion tombe, ssh s'arrête et Docker relance le conteneur.
+services:
+  app:
+    image: alpine:3
+    restart: unless-stopped
+    volumes:
+      - /srv/tunnel-erp:/cle:ro          # cle (clé privée) + known_hosts (empreinte du serveur ERP)
+    command:
+      - sh
+      - -c
+      - >
+        apk add --no-cache openssh-client >/dev/null &&
+        exec ssh -N -i /cle/cle
+        -o UserKnownHostsFile=/cle/known_hosts -o StrictHostKeyChecking=yes
+        -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes
+        -L 0.0.0.0:3306:127.0.0.1:3306
+        edusense-tunnel@auto.normandiewebschool.fr
+    healthcheck:
+      # Sain si MySQL répond à travers le tunnel (il envoie sa bannière dès la connexion).
+      test: ["CMD-SHELL", "nc -w 3 127.0.0.1 3306 </dev/null | head -c 64 | grep -q ."]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+    networks:
+      edusense:
+        aliases: [tunnel-erp]
+
+networks:
+  edusense:
+    external: true

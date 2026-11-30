@@ -17,3 +17,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # Tests de bout en bout de qui-fait-quoi sur un vrai MySQL 5.7 (même version que l'ERP),
+  # avec une base « auto » fictive et les droits par colonne de la production.
+  qui-fait-quoi-erp:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:5.7
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Base ERP fictive
+        run: cat services/qui-fait-quoi/tests/fixtures/*.sql | mysql -h127.0.0.1 -uroot -proot
+      - name: Tests
+        env:
+          TEST_ERP_DATABASE_URL: mysql://qfq:qfq@127.0.0.1:3306/auto?ssl-mode=disabled
+        run: cargo test -p qui-fait-quoi

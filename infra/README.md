@@ -125,6 +125,7 @@ C'est en ligne sur `https://avis.normandiewebschool.fr`. Le certificat HTTPS est
   ```
   /srv/socle/      Caddy + MySQL (sites/ : un fichier par service)
   /srv/avis/       app.env (configuration), .env (version), history
+  /srv/tunnel-erp/ tunnel SSH vers la base de l'ERP (section E)
   /srv/backups/    sauvegardes MySQL quotidiennes
   ```
 - **Mettre à jour l'outil** après une modification de ce dossier : sur le VPS `rm -rf edusense-infra` (sinon `scp` copierait *dans* l'ancien dossier) ; depuis le monorepo `scp -r infra ubuntu@IP_DU_VPS:edusense-infra` ; puis sur le VPS `sudo bash edusense-infra/setup-vps.sh` (sans risque).
@@ -136,3 +137,45 @@ C'est en ligne sur `https://avis.normandiewebschool.fr`. Le certificat HTTPS est
     docker compose -f /srv/socle/docker-compose.yml exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"'
   ```
 - **Mot de passe root MySQL** : dans `/srv/socle/.env`. Chaque service a son propre utilisateur, limité à sa base.
+
+---
+
+## E. Accès à la base de l'ERP (tunnel SSH)
+
+Certains services (QuiFaitQuoi, et l'outil d'avis en V2) **lisent** la base `auto` de l'ERP. MySQL n'y écoute que localement : on passe donc par un **tunnel SSH**, partagé par tous les services. Ils s'y connectent par `tunnel-erp:3306`.
+
+```
+VPS EduSense                                            Serveur ERP (auto.normandiewebschool.fr)
+ service qfq ──► tunnel-erp:3306 ══ SSH (clé) ═══════►  edusense-tunnel ──► MySQL 127.0.0.1:3306
+```
+
+**Côté ERP** (déjà fait le 23/11/2026, voir `infra/serveur-erp.md` dans le projet) :
+- un compte `edusense-tunnel`, sans shell ni mot de passe ;
+- sa clé n'autorise que la redirection vers `127.0.0.1:3306`, et uniquement depuis l'IP du VPS ;
+- un utilisateur MySQL par service, en lecture seule et limité aux colonnes utiles (`qfq'@'127.0.0.1` pour QuiFaitQuoi).
+
+**Côté VPS EduSense** (une seule fois). La clé est déjà dans `/srv/tunnel-erp/cle`. Il reste à enregistrer l'empreinte du serveur ERP, puis à lancer le tunnel :
+
+```bash
+sudo ssh-keygen -F auto.normandiewebschool.fr -f /root/.ssh/known_hosts | grep -v '^#' | sudo tee /srv/tunnel-erp/known_hosts
+sudo cp ~/edusense-infra/tunnel-erp/docker-compose.yml /srv/tunnel-erp/
+docker compose -f /srv/tunnel-erp/docker-compose.yml -p tunnel-erp up -d
+edusense status          # « tunnel-erp » doit apparaître, puis passer à « healthy » (≈ 30 s)
+```
+
+La première commande doit afficher une ligne : c'est l'empreinte enregistrée lors du test manuel du tunnel. Si elle n'affiche rien, connectez-vous une fois à la main pour l'obtenir, en vérifiant qu'il s'agit bien du bon serveur :
+
+```bash
+sudo ssh -i /srv/tunnel-erp/cle -o StrictHostKeyChecking=accept-new -N -f -L 13306:127.0.0.1:3306 edusense-tunnel@auto.normandiewebschool.fr
+sudo pkill -f "13306:127.0.0.1:3306"
+```
+
+Puis relancez la première commande.
+
+| Je veux… | Commande |
+|---|---|
+| Voir l'état du tunnel | `edusense status` |
+| Lire ses journaux | `edusense logs tunnel-erp` |
+| Le relancer | `edusense restart tunnel-erp` |
+
+Si la connexion tombe (redémarrage du serveur ERP, coupure réseau), le tunnel s'arrête et Docker le relance tout seul. Pendant la coupure, les services répondent `503` (« ERP injoignable ») et `/health` l'indique.

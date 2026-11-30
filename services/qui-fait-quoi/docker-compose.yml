@@ -1,0 +1,31 @@
+# Environnement de développement : service + MySQL 5.7 (même version que l'ERP) avec une base
+# « auto » FICTIVE (tests/fixtures) et l'utilisateur qfq aux droits par colonne de la production.
+# Usage : docker compose up --build   puis par exemple :
+#   curl -H "Authorization: Bearer cle-de-dev-cle-de-dev-cle-de-dev" \
+#     "http://localhost:8080/etudiants/alice.martin@normandiewebschool.fr/activites?du=2026-11-23&au=2026-11-27"
+services:
+  erp:
+    image: mysql:5.7
+    platform: linux/amd64
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    ports: ["3308:3306"]
+    volumes:
+      - ./tests/fixtures:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysql", "-h", "127.0.0.1", "-uqfq", "-pqfq", "-e", "SELECT 1 FROM auto.mail LIMIT 1"]
+      interval: 5s
+      retries: 30
+
+  app:
+    build:
+      context: ../..            # racine du monorepo
+      args: { SERVICE: qui-fait-quoi }
+    environment:
+      ERP_DATABASE_URL: mysql://qfq:qfq@erp:3306/auto?ssl-mode=disabled
+      API_KEYS: dev:cle-de-dev-cle-de-dev-cle-de-dev
+    ports: ["8080:8080"]
+    depends_on:
+      erp:
+        condition: service_healthy
