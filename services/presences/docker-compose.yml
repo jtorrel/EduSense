@@ -6,24 +6,24 @@ services:
     image: mysql:8.0
     environment:
       MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: edusense_presence
-      MYSQL_USER: presence
-      MYSQL_PASSWORD: presence
+      MYSQL_DATABASE: edusense_presences
+      MYSQL_USER: presences
+      MYSQL_PASSWORD: presences
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
     ports: ["3310:3306"]
     volumes: ["db-data:/var/lib/mysql"]
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-upresence", "-ppresence"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-upresences", "-ppresences"]
       interval: 5s
       retries: 20
 
   app:
     build:
       context: ../..            # racine du monorepo
-      args: { SERVICE: presence }
+      args: { SERVICE: presences }
     env_file: .env
     environment:
-      DATABASE_URL: mysql://presence:presence@db:3306/edusense_presence
+      DATABASE_URL: mysql://presences:presences@db:3306/edusense_presences
     ports: ["8080:8080"]
     depends_on:
       db:

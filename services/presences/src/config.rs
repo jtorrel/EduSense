@@ -9,7 +9,7 @@ use crate::domain::{email_in_domain, normalize_email, parse_networks};
 pub struct Config {
     pub database_url: String,
     pub bind_addr: String,
-    /// URL publique du service, sans « / » final (ex. https://presence.normandieweb.school)
+    /// URL publique du service, sans « / » final (ex. https://presences.normandieweb.school)
     pub public_base_url: String,
     pub google_client_id: String,
     pub google_client_secret: String,
