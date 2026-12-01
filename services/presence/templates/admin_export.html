@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Export{% endblock %}
+{% block content %}
+<h1>Export CSV</h1>
+<form class="card" method="get" action="/admin/export.csv">
+  <div class="row">
+    <div><label for="du">Du</label><input type="date" id="du" name="du" value="{{ du }}" required></div>
+    <div><label for="au">Au</label><input type="date" id="au" name="au" value="{{ au }}" required></div>
+  </div>
+  <label for="email">Étudiant <span class="opt">(facultatif)</span></label>
+  <input type="email" id="email" name="email" placeholder="prenom.nom@…">
+  <div class="actions"><button class="btn" type="submit">Télécharger</button></div>
+  <p class="muted">Une ligne par étudiant et par activité (lignes et feuilles supprimées exclues). Séparateur « ; », ouvrable dans Excel.</p>
+</form>
+{% endblock %}

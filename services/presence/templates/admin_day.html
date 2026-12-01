@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Feuilles du {{ day }}{% endblock %}
+{% block content %}
+{% if let Some(f) = flash %}<div class="flash">{{ f }}</div>{% endif %}
+{% if let Some(e) = planning_error %}<div class="warn">{{ e }}</div>{% endif %}
+<h1>Feuilles de présence · {{ day }}</h1>
+<form class="card row" method="get" action="/admin/activites">
+  <div><label for="date" style="margin-top:0">Jour</label><input type="date" id="date" name="date" value="{{ date }}"></div>
+  {% if superadmin %}<div style="flex:0 0 auto"><label style="font-weight:400"><input type="checkbox" name="supprimes" value="1"{% if showing_deleted %} checked{% endif %}> Afficher les éléments supprimés</label></div>{% endif %}
+  <div style="flex:0 0 auto"><button class="btn" type="submit">Afficher</button></div>
+</form>
+<p><a href="/admin/activites?date={{ prev }}">← Veille</a> · <a href="/admin/activites?date={{ today }}">Aujourd'hui</a> · <a href="/admin/activites?date={{ next }}">Lendemain →</a></p>
+{% if rows.is_empty() %}
+<div class="card"><p>Aucune activité avec des étudiants ce jour-là.</p></div>
+{% else %}
+<div class="card scroll">
+<table class="simple">
+  <tr><th>Activité</th><th>Horaire</th><th>État</th><th>Attendus</th><th>Présents</th><th>Retards</th><th>Abs. injust.</th><th>Abs. just.</th></tr>
+  {% for r in rows %}
+  <tr{% if r.deleted %} class="deleted"{% endif %}>
+    <td><a href="{{ r.url }}{% if showing_deleted %}?supprimes=1{% endif %}"><strong>{{ r.label }}</strong></a>{% if !r.module.is_empty() %}<br><span class="muted">{{ r.module }}</span>{% endif %}</td>
+    <td>{{ r.when }}</td>
+    <td>{{ r.status }}</td>
+    <td>{{ r.expected }}</td>
+    <td>{{ r.counts.present }}</td>
+    <td>{{ r.counts.retard }}</td>
+    <td>{{ r.counts.absence_injustifiee }}</td>
+    <td>{{ r.counts.absence_justifiee }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% endif %}
+<p class="muted">« ~ » devant l'heure de fin : fin estimée (prestation sans durée dans l'ERP).</p>
+{% endblock %}

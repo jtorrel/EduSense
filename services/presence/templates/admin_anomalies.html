@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Anomalies{% endblock %}
+{% block content %}
+<h1>Anomalies <span class="muted">({{ days }} derniers jours)</span></h1>
+
+<h2>Un même appareil pour plusieurs comptes</h2>
+<div class="card">
+{% if shared.is_empty() %}<p class="muted">Rien à signaler.</p>{% else %}
+<table class="simple"><tr><th>Comptes</th><th>Nombre</th><th>Dernière déclaration</th></tr>
+{% for s in shared %}<tr><td>{{ s.emails }}</td><td>{{ s.accounts }}</td><td>{{ s.last }}</td></tr>{% endfor %}
+</table>{% endif %}
+</div>
+
+<h2>Déclarations depuis un appareil « neuf »</h2>
+<p class="muted">L'appareil n'avait pas encore d'identifiant au moment du scan : premier usage, cookies effacés ou navigation privée. Plusieurs cas à quelques secondes d'intervalle méritent un coup d'œil.</p>
+<div class="card scroll">
+{% if new_devices.is_empty() %}<p class="muted">Rien à signaler.</p>{% else %}
+<table class="simple"><tr><th>Quand</th><th>Compte</th><th>Activité</th><th>IP</th></tr>
+{% for d in new_devices %}<tr><td>{{ d.when }}</td><td>{{ d.email }}</td><td>{% if !d.activity.is_empty() %}<a href="{{ d.activity }}">feuille</a>{% endif %}</td><td>{{ d.ip }}</td></tr>{% endfor %}
+</table>{% endif %}
+</div>
+
+<h2>Refus répétés (3 ou plus)</h2>
+<div class="card">
+{% if refusals.is_empty() %}<p class="muted">Rien à signaler.</p>{% else %}
+<table class="simple"><tr><th>Compte</th><th>Refus</th><th>Motifs</th><th>Dernier</th></tr>
+{% for r in refusals %}<tr><td>{{ r.email }}</td><td>{{ r.count }}</td><td>{{ r.outcomes }}</td><td>{{ r.last }}</td></tr>{% endfor %}
+</table>{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Étudiants{% endblock %}
+{% block content %}
+<h1>Étudiants</h1>
+<form class="card row" method="get" action="/admin/etudiants">
+  <div><label for="q" style="margin-top:0">Nom ou email</label><input type="search" id="q" name="q" value="{{ q }}" minlength="2" required></div>
+  <div style="flex:0 0 auto"><button class="btn" type="submit">Rechercher</button></div>
+</form>
+{% if searched %}
+{% if results.is_empty() %}<div class="card"><p>Aucun étudiant trouvé dans les feuilles de présence.</p></div>{% else %}
+<ul class="list">
+  {% for (email, name) in results %}<li><a class="item" href="/admin/etudiants/{{ email }}"><strong>{{ name }}</strong> <span class="muted">{{ email }}</span></a></li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+{% endblock %}

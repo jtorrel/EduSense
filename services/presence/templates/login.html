@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Connexion{% endblock %}
+{% block content %}
+<div class="card login">
+  <h1>Feuille de présence</h1>
+  {% if scanned %}
+  <p class="flash">QR code scanné. Connectez-vous pour confirmer votre présence.</p>
+  {% else %}
+  <p>Pour vous déclarer présent, scannez le QR code affiché sur les écrans de l'école, depuis le Wi-Fi de l'école.</p>
+  {% endif %}
+  <p><a class="btn" href="/auth/login">Se connecter avec Google</a></p>
+  <p class="muted">Réservé aux comptes @{{ domain }}</p>
+  {% if dev_login %}
+  <hr>
+  <form method="get" action="/dev/login">
+    <p class="muted"><strong>Mode développement</strong> : connexion simulée</p>
+    <input type="email" name="email" placeholder="prenom.nom@{{ domain }}" required>
+    <p><button class="btn secondary" type="submit">Connexion simulée</button></p>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

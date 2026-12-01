@@ -1,0 +1,33 @@
+# Environnement de développement : service + MySQL 8 (même version que le VPS).
+# Usage : cp .env.example .env  (puis compléter)  &&  docker compose up --build
+# qui-fait-quoi doit être joignable à l'adresse QFQ_URL (voir services/qui-fait-quoi).
+services:
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: edusense_presence
+      MYSQL_USER: presence
+      MYSQL_PASSWORD: presence
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    ports: ["3310:3306"]
+    volumes: ["db-data:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-upresence", "-ppresence"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build:
+      context: ../..            # racine du monorepo
+      args: { SERVICE: presence }
+    env_file: .env
+    environment:
+      DATABASE_URL: mysql://presence:presence@db:3306/edusense_presence
+    ports: ["8080:8080"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db-data:

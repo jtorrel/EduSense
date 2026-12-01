@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Mes présences{% endblock %}
+{% block content %}
+{% if let Some(f) = flash %}<div class="flash">{{ f }}</div>{% endif %}
+<h1>Mes présences</h1>
+<div class="totals">
+  {% for (b, n) in totals %}<span class="badge {{ b.class }}">{{ b.label }} : {{ n }}</span>{% endfor %}
+</div>
+{% if rows.is_empty() %}
+<div class="card"><p>Aucune présence enregistrée pour l'instant.</p></div>
+{% else %}
+<ul class="list">
+  {% for r in rows %}
+  <li><div class="item" style="padding:.7rem 1rem">
+    <div class="top"><strong>{{ r.label }}</strong><span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span></div>
+    <div class="meta">{{ r.when }}{% if !r.declared.is_empty() %} · déclaré à {{ r.declared }}{% endif %}</div>
+    {% if !r.comment.is_empty() %}<div class="pre muted">{{ r.comment }}</div>{% endif %}
+  </div></li>
+  {% endfor %}
+</ul>
+{% endif %}
+<p class="muted">Une erreur ? Adressez-vous à la scolarité. Les justificatifs d'absence se déposent auprès d'elle.</p>
+{% endblock %}
