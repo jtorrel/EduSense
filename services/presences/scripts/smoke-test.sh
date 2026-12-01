@@ -10,8 +10,8 @@
 #
 # Usage :
 #   BASE=http://localhost:8082 QR_SECRET=… ECRAN_API_KEY=… \
-#   ERP_SQL="docker exec -i presence-erp mysql -uroot -proot auto" \
-#   PRESENCE_SQL="docker exec -i presence-db mysql -uroot -proot edusense_presence" \
+#   ERP_SQL="docker exec -i presences-erp mysql -uroot -proot auto" \
+#   PRESENCE_SQL="docker exec -i presences-db mysql -uroot -proot edusense_presences" \
 #   ./scripts/smoke-test.sh
 set -u
 BASE=${BASE:-http://localhost:8082}

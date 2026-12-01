@@ -12,6 +12,6 @@
   <h2 style="margin-top:0">Réseaux configurés (RESEAUX_ECOLE)</h2>
   {% if networks.is_empty() %}<p class="errors">Aucun : personne ne peut se déclarer présent.</p>{% else %}
   <ul>{% for n in networks %}<li><code>{{ n }}</code></li>{% endfor %}</ul>{% endif %}
-  <p class="muted">Pour relever les IP : ouvrez cette page depuis le Wi-Fi étudiants (en IPv4, puis en IPv6 si le réseau en a), reportez l'adresse affichée dans <code>RESEAUX_ECOLE</code> (fichier <code>/srv/presence/app.env</code>), puis <code>edusense restart presence</code>.</p>
+  <p class="muted">Pour relever les IP : ouvrez cette page depuis le Wi-Fi étudiants (en IPv4, puis en IPv6 si le réseau en a), reportez l'adresse affichée dans <code>RESEAUX_ECOLE</code> (fichier <code>/srv/presences/app.env</code>), puis <code>edusense restart presences</code>.</p>
 </div>
 {% endblock %}
