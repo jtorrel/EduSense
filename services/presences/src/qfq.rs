@@ -148,6 +148,15 @@ impl QfqClient {
         segments: &[&str],
         query: &[(&str, String)],
     ) -> Result<T, QfqError> {
+        self.get_with_timeout(segments, query, None).await
+    }
+
+    async fn get_with_timeout<T: serde::de::DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, String)],
+        timeout: Option<std::time::Duration>,
+    ) -> Result<T, QfqError> {
         let mut url = self.base_url.clone();
         url.path_segments_mut()
             .map_err(|_| QfqError::Unavailable("QFQ_URL invalide".into()))?
@@ -156,10 +165,11 @@ impl QfqClient {
         for (k, v) in query {
             url.query_pairs_mut().append_pair(k, v);
         }
-        let resp = self
-            .http
-            .get(url)
-            .bearer_auth(&self.api_key)
+        let mut req = self.http.get(url).bearer_auth(&self.api_key);
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| QfqError::Unavailable(format!("qui-fait-quoi injoignable : {e}")))?;
@@ -205,8 +215,18 @@ impl QfqClient {
         du: NaiveDate,
         au: NaiveDate,
     ) -> Result<Vec<(Activity, Vec<Student>)>, QfqError> {
+        self.activities_with_timeout(du, au, None).await
+    }
+
+    /// Variante avec un délai plus long (import : semaines entières du planning).
+    pub async fn activities_with_timeout(
+        &self,
+        du: NaiveDate,
+        au: NaiveDate,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Vec<(Activity, Vec<Student>)>, QfqError> {
         let body: PeriodJson = self
-            .get(&["activites"], &[("du", du.to_string()), ("au", au.to_string())])
+            .get_with_timeout(&["activites"], &[("du", du.to_string()), ("au", au.to_string())], timeout)
             .await?;
         body.activites
             .into_iter()

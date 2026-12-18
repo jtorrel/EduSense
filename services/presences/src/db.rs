@@ -452,6 +452,79 @@ pub async fn close_activity(
     Ok(Some(created))
 }
 
+// ---------------------------------------------------------------- import de l'ancien pointage
+
+/// Crée une feuille clôturée à partir du plan d'import. Renvoie `false` si une feuille existe
+/// déjà pour cette activité (elle est laissée telle quelle).
+pub async fn import_sheet(
+    pool: &MySqlPool,
+    sheet: &crate::import::PlannedSheet,
+    actor: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    let a = &sheet.activity;
+    let mut tx = pool.begin().await?;
+    let r = sqlx::query(
+        "INSERT IGNORE INTO activities (source, source_id, label, module, start_at, end_at, end_estimated, closed_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&a.source)
+    .bind(a.id)
+    .bind(&a.label)
+    .bind(&a.module)
+    .bind(a.start)
+    .bind(a.end)
+    .bind(a.end_estimated)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    if r.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let activity_id = r.last_insert_id() as u32;
+    for l in &sheet.lines {
+        sqlx::query(
+            "INSERT IGNORE INTO attendances (activity_id, student_email, student_name, student_profile_id, state, \
+             origin, declared_at, comment, updated_by) VALUES (?, ?, ?, ?, ?, 'import', ?, ?, ?)",
+        )
+        .bind(activity_id)
+        .bind(&l.email)
+        .bind(&l.name)
+        .bind(l.profile_id)
+        .bind(l.state.as_str())
+        .bind(l.declared_at)
+        .bind(&l.comment)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let from_pointage = sheet.lines.iter().filter(|l| l.from_pointage).count();
+    let detail = format!(
+        "{} lignes : {} depuis l'ancien pointage, {} absences faute de pointage",
+        sheet.lines.len(),
+        from_pointage,
+        sheet.lines.len() - from_pointage
+    );
+    log_event(&mut tx, Some(activity_id), None, actor, "import", None, Some(&detail), None).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Clés « source:id » des feuilles existantes dont l'activité commence dans [from, to[.
+pub async fn existing_sheet_keys(
+    pool: &MySqlPool,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> sqlx::Result<std::collections::HashSet<String>> {
+    let rows: Vec<(String, i32)> =
+        sqlx::query_as("SELECT source, source_id FROM activities WHERE start_at >= ? AND start_at < ?")
+            .bind(from)
+            .bind(to)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().map(|(s, i)| format!("{s}:{i}")).collect())
+}
+
 // ---------------------------------------------------------------- feuille de présence
 
 pub async fn attendances_for_activity(

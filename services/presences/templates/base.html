@@ -176,7 +176,8 @@
     <a href="/admin/anomalies">Anomalies</a>
     <a href="/admin/qr">QR code</a>
     <a href="/admin/export">Export</a>{% endif %}
-    {% if n.is_superadmin %}<a href="/admin/admins">Admins</a>{% endif %}
+    {% if n.is_superadmin %}<a href="/admin/admins">Admins</a>
+    <a href="/admin/import">Import</a>{% endif %}
     <span class="who" title="{{ n.email }}">{{ n.name }}</span>
     <form class="inline" method="post" action="/logout">
       <input type="hidden" name="csrf" value="{{ n.csrf }}">

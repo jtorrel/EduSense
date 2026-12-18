@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod import;
 pub mod screen;
 pub mod student;
 
@@ -46,6 +47,10 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/lignes/{id}/supprimer", post(admin::delete_line))
         .route("/admin/lignes/{id}/restaurer", post(admin::restore_line))
         .route("/admin/pieces/{id}/supprimer", post(admin::delete_file))
+        .route(
+            "/admin/import",
+            get(import::form).post(import::run).layer(DefaultBodyLimit::max(import::MAX_CSV_BYTES + 64 * 1024)),
+        )
         .route("/admin/admins", get(admin::admins).post(admin::add_admin))
         .route("/admin/admins/remove", post(admin::remove_admin));
 
