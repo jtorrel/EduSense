@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Import de l'ancien pointage{% endblock %}
+{% block content %}
+{% let csrf = nav.as_ref().unwrap().csrf.as_str() %}
+<h1>Import de l'ancien pointage</h1>
+
+{% if let Some(e) = error %}<div class="errors" role="alert">{{ e }}</div>{% endif %}
+
+{% if let Some(r) = report %}
+<div class="card">
+  {% if r.applied %}
+  <div class="flash">Import effectué : {{ r.created }} feuille{% if r.created > 1 %}s{% endif %} créée{% if r.created > 1 %}s{% endif %}{% if r.skipped_on_write > 0 %}, {{ r.skipped_on_write }} déjà présente{% if r.skipped_on_write > 1 %}s{% endif %} (laissée{% if r.skipped_on_write > 1 %}s{% endif %} telle{% if r.skipped_on_write > 1 %}s{% endif %} quelle{% if r.skipped_on_write > 1 %}s{% endif %}){% endif %}.</div>
+  {% else %}
+  <div class="warn"><strong>Simulation</strong> : rien n'a été écrit. Vérifiez les chiffres, puis relancez en décochant « Simulation ».</div>
+  {% endif %}
+  <p class="muted">Période : {{ r.period }}. Option : {% if r.only_used %}seulement les cours où l'ancien outil a été utilisé{% else %}tous les cours du planning{% endif %}.</p>
+
+  <div class="stats compact">
+    <div class="stat"><span class="n">{{ r.stats.pointages }}</span><span class="l">pointages lus</span></div>
+    <div class="stat"><span class="n">{{ r.stats.sheets }}</span><span class="l">feuilles {% if r.applied %}traitées{% else %}à créer{% endif %}</span></div>
+    <div class="stat"><span class="n">{{ r.stats.lines }}</span><span class="l">lignes</span></div>
+    <div class="stat present"><span class="n">{{ r.stats.present }}</span><span class="l">présents (dont visio)</span></div>
+    <div class="stat retard"><span class="n">{{ r.stats.retard }}</span><span class="l">retards</span></div>
+    <div class="stat absence_injustifiee"><span class="n">{{ r.stats.absence_injustifiee }}</span><span class="l">abs. injustifiées</span></div>
+    <div class="stat absence_justifiee"><span class="n">{{ r.stats.absence_justifiee }}</span><span class="l">abs. justifiées</span></div>
+  </div>
+
+  <table class="simple">
+    <tr><td>Lignes issues d'un pointage</td><td class="num">{{ r.stats.from_pointage }}</td></tr>
+    <tr><td>Absences faute de pointage (étudiant attendu, pas de pointage sur la demi-journée)</td><td class="num">{{ r.stats.absent_without_pointage }}</td></tr>
+    <tr><td>Pointages en double sur une même demi-journée (le plus récent est gardé)</td><td class="num">{{ r.stats.duplicates }}</td></tr>
+    <tr><td>Cours déjà présents dans presences (non modifiés)</td><td class="num">{{ r.stats.existing_sheets }}</td></tr>
+    {% if r.only_used %}
+    <tr><td>Cours sans aucun pointage, non reconstruits</td><td class="num">{{ r.stats.unused_sheets }} ({{ r.stats.unused_lines }} absences évitées)</td></tr>
+    <tr><td><em>En cochant « tous les cours » : feuilles</em></td><td class="num">{{ r.other_sheets }} (+{{ r.other_absences }} absences)</td></tr>
+    {% else %}
+    <tr><td><em>Avec l'option « seulement les cours utilisés » : feuilles</em></td><td class="num">{{ r.other_sheets }} ({{ r.other_absences }} absences)</td></tr>
+    {% endif %}
+    <tr><td>Pointages non rattachés (liste ci-dessous)</td><td class="num">{{ r.unmatched_total }}</td></tr>
+  </table>
+</div>
+
+{% if !r.file_errors.is_empty() %}
+<h2>Lignes du fichier ignorées ({{ r.file_errors.len() }})</h2>
+<div class="card"><ul>{% for e in r.file_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+{% if !r.unmatched.is_empty() %}
+<h2>Pointages non rattachés ({{ r.unmatched_total }})</h2>
+<p class="muted">Ils ne sont pas importés. {% if r.unmatched_total > r.unmatched.len() %}Seuls les {{ r.unmatched.len() }} premiers sont affichés.{% endif %}</p>
+<div class="card scroll">
+<table class="simple">
+  <tr><th>Quand</th><th>Étudiant</th><th>État (ancien outil)</th><th>Raison</th></tr>
+  {% for u in r.unmatched %}<tr><td>{{ u.when }}</td><td>{{ u.email }}</td><td>{{ u.state }}</td><td>{{ u.reason }}</td></tr>{% endfor %}
+</table>
+</div>
+{% endif %}
+{% endif %}
+
+<form class="card" method="post" action="/admin/import" enctype="multipart/form-data">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <p>Reprise <strong>unique</strong> de l'ancien pointage (table <code>Pointages</code> de la base <code>auto-pointage</code>). Les feuilles sont reconstruites à partir du planning : un étudiant attendu qui n'a pas pointé sur la demi-journée est en <strong>absence injustifiée</strong>. Visio = présent (« Visio (acceptée) »).</p>
+  <p class="muted">Seuls les cours qui commencent <strong>avant la mise en service de presences ({{ before }})</strong> sont importés. Les cours qui ont déjà une feuille ne sont jamais modifiés : relancer l'import ne crée pas de doublons.</p>
+  <label for="file">Export CSV de phpMyAdmin</label>
+  <input type="file" id="file" name="file" accept=".csv,text/csv" required>
+  <label for="du">À partir du</label>
+  <input type="date" id="du" name="du" value="{{ du }}" required>
+  <label style="font-weight:400"><input type="checkbox" name="tous_les_cours" value="1"> Reconstruire <strong>tous</strong> les cours du planning, même ceux où personne n'a pointé (crée des absences pour tous leurs étudiants)</label>
+  <label style="font-weight:400"><input type="checkbox" name="simulation" value="1" checked> <strong>Simulation</strong> (rien n'est écrit)</label>
+  <div class="actions"><button class="btn" type="submit" onclick="return this.form.simulation.checked || confirm('Importer pour de bon ? Les feuilles créées pourront ensuite être supprimées une à une par un superadmin.')">Lancer</button></div>
+  <p class="muted">La lecture du planning peut prendre une à deux minutes.</p>
+</form>
+{% endblock %}

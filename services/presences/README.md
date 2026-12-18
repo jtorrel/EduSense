@@ -99,6 +99,46 @@ L'image n'est servie qu'aux IP de l'école. Si un écran est en panne, un admin 
 - **Purge automatique (RGPD)**, toutes les heures : justificatifs effacés le 1er septembre de N+2 (fin de l'année universitaire + 1 an), traces techniques (IP, navigateur, appareil, refus) après 6 mois.
 - Les justificatifs sont stockés **dans la base MySQL** (10 Mo au plus) : ils sont inclus dans la sauvegarde nocturne, sans volume Docker à prévoir. Une copie peut donc subsister 14 jours dans `/srv/backups` après une suppression.
 
+## 4 bis. Bascule et import de l'ancien pointage (une seule fois)
+
+Page superadmin **Import** (`/admin/import`). Elle reprend l'export de la table `Pointages` de la base `auto-pointage` (ancien outil) et **reconstruit les feuilles** à partir du planning :
+
+- l'ancien outil pointe **à la demi-journée** (coupure à 13 h, heure de Paris) : un pointage vaut pour toutes les activités de l'étudiant sur cette demi-journée ;
+- un étudiant attendu sans pointage sur la demi-journée est en **absence injustifiée** ;
+- par défaut, seuls les cours **où l'ancien outil a servi** (au moins un étudiant attendu a pointé) sont reconstruits : les formations qui ne l'utilisaient pas ne reçoivent pas d'absences. Une case permet de reconstruire tous les cours, et la simulation donne les chiffres des deux options ;
+- codes de l'ancien outil : 0 Absent, 1 Absence justifiée, 2 Retard, 3 Présent, 4 Visio → **présent** « Visio (acceptée) », 5 Visio retard → retard « Visio (acceptée) ». Le départ anticipé et la remarque vont dans le commentaire ;
+- pointages en double sur une même demi-journée : le plus récemment modifié est gardé ;
+- seuls les cours qui commencent **avant la mise en service** de presences sont importés, et un cours qui a déjà une feuille n'est jamais modifié (relancer l'import ne crée pas de doublons). Les lignes importées ont l'origine « ancien pointage ».
+
+**Export** (phpMyAdmin, base `auto-pointage`, onglet SQL), puis *Exporter* → CSV avec les noms de colonnes en première ligne :
+
+```sql
+SELECT pt.Id AS id, pt.IdPhysique AS id_physique,
+  (SELECT m.data FROM auto.mail m
+    WHERE m.idUser = pt.IdPhysique AND m.idType = 1 AND m.supprime IS NULL
+    ORDER BY m.id DESC LIMIT 1) AS email,
+  DATE_FORMAT(pt.CreatedAt, '%Y-%m-%d %H:%i:%s') AS cree_utc,
+  DATE_FORMAT(pt.ModifiedAt, '%Y-%m-%d %H:%i:%s') AS modifie_utc,
+  pt.State AS etat, pt.Origin AS origine, pt.DepartAnticipe AS depart_anticipe,
+  pt.Remarque AS remarque
+FROM `auto-pointage`.Pointages pt
+WHERE pt.IsEnabled = 1 AND pt.CreatedAt >= '2026-08-31 22:00:00'
+ORDER BY pt.CreatedAt;
+```
+
+(`CreatedAt` est en UTC ; `2026-08-31 22:00` UTC = 1er septembre 0 h à Paris.)
+
+**Déroulé de la bascule** (après le dernier cours de l'année, avant la rentrée de janvier) :
+
+1. **Export** du CSV ci-dessus.
+2. **Remise à zéro** de presences : supprime les feuilles de la phase de test et fixe la date de mise en service à maintenant. Les admins sont à rajouter (les superadmins viennent de `app.env`). Remplacer `presences` par le nom de base indiqué dans `DATABASE_URL` :
+   ```bash
+   cd /srv/socle && docker compose exec mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "DROP DATABASE presences; CREATE DATABASE presences;"'
+   edusense restart presences
+   ```
+3. **Import** : `/admin/import`, déposer le CSV, lancer la **simulation**, vérifier les chiffres et la liste des pointages non rattachés, puis relancer en décochant « Simulation ».
+4. Contrôler quelques feuilles et fiches étudiants, puis arrêter l'ancien outil.
+
 ## 5. Développer et tester
 
 ```bash
@@ -106,7 +146,7 @@ cargo test -p presences                     # règles métier (états, réseau, 
 DEV_LOGIN=1 cargo run -p presences --features dev-login
 ```
 
-**Bout en bout** (`scripts/smoke-test.sh`, 103 vérifications) : le service lancé en `dev-login`, relié à qui-fait-quoi branché sur l'ERP fictif. Le script crée dans l'ERP fictif des séances « maintenant » (identifiants 9001 à 9006) et remet leurs feuilles à zéro ; il peut être relancé. Il couvre le QR code (calculé indépendamment avec `openssl`), le filtrage réseau (y compris un faux `X-Forwarded-For`), les états à l'heure et en retard, le refus hors planning, l'appareil prêté, la clôture, les actions admin (justificatif, requalification sans commentaire, modification depuis la fiche étudiant avec retour sur la fiche), les feuilles du jour et leurs filtres, les filtres par année et par groupe, les suppressions et restaurations superadmin, et la suppression définitive d'une pièce jointe.
+**Bout en bout** (`scripts/smoke-test.sh`, 122 vérifications) : le service lancé en `dev-login`, relié à qui-fait-quoi branché sur l'ERP fictif. Le script crée dans l'ERP fictif des séances « maintenant » (identifiants 9001 à 9008) et remet leurs feuilles à zéro ; il peut être relancé. Il couvre le QR code (calculé indépendamment avec `openssl`), le filtrage réseau (y compris un faux `X-Forwarded-For`), les états à l'heure et en retard, le refus hors planning, l'appareil prêté, la clôture, les actions admin (justificatif, requalification sans commentaire, modification depuis la fiche étudiant avec retour sur la fiche), les feuilles du jour et leurs filtres, les filtres par année et par groupe, l'import de l'ancien pointage (simulation, import, relance sans doublon), les suppressions et restaurations superadmin, et la suppression définitive d'une pièce jointe.
 
 ```bash
 # ERP fictif + base du service
@@ -141,6 +181,7 @@ src/
   config.rs        variables d'environnement
   domain.rs        règles pures + tests : états, fenêtre, réseau, QR code, purge, validation
   qfq.rs           client de qui-fait-quoi
+  import.rs        import de l'ancien pointage : lecture du CSV, demi-journées, plan d'import (règles pures + tests)
   db.rs            requêtes SQL (écritures en transaction, verrou sur l'activité)
   jobs.rs          clôture automatique, purge RGPD
   auth.rs          OAuth Google, session (repris de l'outil d'avis)

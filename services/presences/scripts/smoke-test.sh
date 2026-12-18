@@ -47,21 +47,23 @@ echo "== Préparation (ERP fictif et base du service)"
 $ERP_SQL <<'SQL' 2>/dev/null
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
-DELETE FROM planning_NWS_sceances WHERE id BETWEEN 9001 AND 9006;
+DELETE FROM planning_NWS_sceances WHERE id BETWEEN 9001 AND 9009;
 INSERT INTO planning_NWS_sceances (id, supprime, notion_id, notion_archived, listIdIntervenants, idSite, idType, listIdGroupes, dateStart, dateEnd, libelleAgenda, listIdSalles, UE, module) VALUES
  (9001, NULL, 't1', 0, '', 1, 3, '1', NOW() + INTERVAL 10 MINUTE, NOW() + INTERVAL 70 MINUTE, 'Test ponctuel', '', NULL, 'Module test'),
  (9002, NULL, 't2', 0, '', 1, 3, '1', NOW() - INTERVAL 10 MINUTE, NOW() + INTERVAL 50 MINUTE, 'Test en retard', '', NULL, NULL),
  (9003, NULL, 't3', 0, '', 1, 3, '1', NOW() - INTERVAL 60 MINUTE, NOW() - INTERVAL 1 MINUTE, 'Test terminé', '', NULL, NULL),
  (9004, NULL, 't4', 0, '', 1, 3, '1', NOW() + INTERVAL 120 MINUTE, NOW() + INTERVAL 180 MINUTE, 'Test plus tard', '', NULL, NULL),
  (9005, NULL, 't5', 0, '', 1, 3, '2', NOW() + INTERVAL 5 MINUTE, NOW() + INTERVAL 60 MINUTE, 'Test autre groupe', '', NULL, NULL),
- (9006, NULL, 't6', 0, '', 1, 3, '1', NOW() + INTERVAL 5 MINUTE, NOW() + INTERVAL 60 MINUTE, 'Test feuille supprimée', '', NULL, NULL);
+ (9006, NULL, 't6', 0, '', 1, 3, '1', NOW() + INTERVAL 5 MINUTE, NOW() + INTERVAL 60 MINUTE, 'Test feuille supprimée', '', NULL, NULL),
+ (9007, NULL, 't7', 0, '', 1, 3, '1', NOW() - INTERVAL 2 DAY, NOW() - INTERVAL 2 DAY + INTERVAL 60 MINUTE, 'Test import pointé', '', NULL, NULL),
+ (9008, NULL, 't8', 0, '', 1, 3, '1', NOW() - INTERVAL 3 DAY, NOW() - INTERVAL 3 DAY + INTERVAL 60 MINUTE, 'Test import jamais pointé', '', NULL, NULL);
 SQL
 check "séances de test créées" "$?" 0
 $PRESENCE_SQL <<'SQL' 2>/dev/null
-DELETE p FROM attachments p JOIN attendances t ON t.id = p.attendance_id JOIN activities a ON a.id = t.activity_id WHERE a.source_id BETWEEN 9001 AND 9006;
-DELETE FROM attendance_events WHERE activity_id IN (SELECT id FROM activities WHERE source_id BETWEEN 9001 AND 9006);
-DELETE t FROM attendances t JOIN activities a ON a.id = t.activity_id WHERE a.source_id BETWEEN 9001 AND 9006;
-DELETE FROM activities WHERE source_id BETWEEN 9001 AND 9006;
+DELETE p FROM attachments p JOIN attendances t ON t.id = p.attendance_id JOIN activities a ON a.id = t.activity_id WHERE a.source_id BETWEEN 9001 AND 9009;
+DELETE FROM attendance_events WHERE activity_id IN (SELECT id FROM activities WHERE source_id BETWEEN 9001 AND 9009);
+DELETE t FROM attendances t JOIN activities a ON a.id = t.activity_id WHERE a.source_id BETWEEN 9001 AND 9009;
+DELETE FROM activities WHERE source_id BETWEEN 9001 AND 9009;
 DELETE FROM declaration_traces;
 -- Mise en service « avant » les séances de test, mais après celles de l'ERP fictif (novembre 2026).
 UPDATE service_info SET started_at = UTC_TIMESTAMP() - INTERVAL 1 DAY WHERE id = 1;
@@ -186,6 +188,41 @@ contains "étudiants : nom du groupe affiché" adm "$BASE/admin/etudiants?annee=
 contains "étudiants : autre groupe sans alice" adm "$BASE/admin/etudiants?annee=$Y&groupe=2" "$ETU" no
 contains "étudiants : liste des groupes (qui-fait-quoi v1.3)" adm "$BASE/admin/etudiants" '<option value="1"'
 check "étudiants : tri par absences" "$(code adm "$BASE/admin/etudiants?annee=$Y&tri=absences")" 200
+
+echo "== Import de l'ancien pointage"
+P7=$(date -u -d '-2 days +2 minutes' '+%Y-%m-%d %H:%M:%S')
+P7B=$(date -u -d '-2 days +5 minutes' '+%Y-%m-%d %H:%M:%S')
+{
+  echo '"id","id_physique","email","cree_utc","modifie_utc","etat","origine","depart_anticipe","remarque"'
+  echo "\"i1\",\"1\",\"$ETU\",\"$P7\",\"$P7\",\"3\",\"0\",\"0\",NULL"
+  echo "\"i2\",\"7\",\"$ETU2\",\"$P7B\",\"$P7B\",\"4\",\"0\",\"1\",\"Connexion depuis l'entreprise\""
+  echo "\"i3\",\"99\",\"inconnu@$DOM\",\"$P7\",\"$P7\",\"3\",\"0\",\"0\",NULL"
+  echo "\"i4\",\"98\",NULL,\"$P7\",\"$P7\",\"1\",\"0\",\"0\",NULL"
+} > "$TMP/pointages.csv"
+sqlcount() { echo "SET NAMES utf8mb4; $1" | $PRESENCE_SQL -N 2>/dev/null; }
+import_() { code "$1" -X POST -F "csrf=$2" -F "file=@$TMP/pointages.csv" -F "du=2026-09-01" "${@:3}" "$BASE/admin/import"; }
+check "import : page réservée au superadmin" "$(code adm "$BASE/admin/import")" 403
+check "import : page du superadmin" "$(code super "$BASE/admin/import")" 200
+check "import : simulation" "$(import_ super "$T_SUPER" -F "simulation=1")" 200
+contains "import : rapport de simulation" super "$BASE/admin/import" "Import de l"
+SIMU=$(curl -s -b "$TMP/super" -X POST -F "csrf=$T_SUPER" -F "file=@$TMP/pointages.csv" -F "du=2026-09-01" -F "simulation=1" "$BASE/admin/import")
+check "import : simulation annoncée" "$(echo "$SIMU" | grep -c 'class="warn"><strong>Simulation')" 1
+check "import : pointages non rattachés listés" "$(echo "$SIMU" | grep -c "inconnu@$DOM")" 1
+check "import : simulation n'écrit rien" "$(sqlcount "SELECT COUNT(*) FROM activities WHERE source_id = 9007;")" 0
+check "import : fichier sans les bonnes colonnes → refus" "$(printf 'a,b\n1,2\n' > "$TMP/faux.csv"; code super -X POST -F "csrf=$T_SUPER" -F "file=@$TMP/faux.csv" -F "du=2026-09-01" "$BASE/admin/import")" 422
+REEL=$(curl -s -b "$TMP/super" -X POST -F "csrf=$T_SUPER" -F "file=@$TMP/pointages.csv" -F "du=2026-09-01" "$BASE/admin/import")
+check "import : effectué" "$(echo "$REEL" | grep -c 'Import effectué')" 1
+check "import : feuille créée et clôturée" "$(sqlcount "SELECT COUNT(*) FROM activities WHERE source_id = 9007 AND closed_at IS NOT NULL;")" 1
+check "import : présent depuis le pointage" "$(sqlcount "SELECT t.state FROM attendances t JOIN activities a ON a.id = t.activity_id WHERE a.source_id = 9007 AND t.student_email = '$ETU';")" present
+check "import : visio = présent avec commentaire" "$(sqlcount "SELECT CONCAT(t.state, ' | ', t.comment) FROM attendances t JOIN activities a ON a.id = t.activity_id WHERE a.source_id = 9007 AND t.student_email = '$ETU2';")" "present | Visio (acceptée) — Départ anticipé — Connexion depuis l'entreprise"
+check "import : attendu sans pointage = absent" "$(sqlcount "SELECT COUNT(*) FROM attendances t JOIN activities a ON a.id = t.activity_id WHERE a.source_id = 9007 AND t.state = 'absence_injustifiee' AND t.origin = 'import';")" 2
+check "import : cours jamais pointé non reconstruit" "$(sqlcount "SELECT COUNT(*) FROM activities WHERE source_id = 9008;")" 0
+contains "import : origine affichée sur la feuille" super "$BASE/admin/activites/seance/9007" "ancien pointage"
+contains "import : historique de la feuille" super "$BASE/admin/activites/seance/9007" "Importée de l"
+contains "import : visible dans l'historique de l'étudiante" etu "$BASE/historique" "Test import pointé"
+REEL2=$(curl -s -b "$TMP/super" -X POST -F "csrf=$T_SUPER" -F "file=@$TMP/pointages.csv" -F "du=2026-09-01" "$BASE/admin/import")
+check "import : relancé, rien en double" "$(sqlcount "SELECT COUNT(*) FROM attendances t JOIN activities a ON a.id = t.activity_id WHERE a.source_id = 9007;")" 4
+check "import : relancé, feuille signalée comme déjà présente" "$(echo "$REEL2" | grep -c 'Import effectué : 0 feuille')" 1
 
 echo "== Superadmin : suppressions"
 LIGNE=$(page super "$BASE/admin/activites/seance/9001" | grep -o 'action="/admin/lignes/[0-9]*/supprimer"' | head -1 | grep -o '[0-9]*')

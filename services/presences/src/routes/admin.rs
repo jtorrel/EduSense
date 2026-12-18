@@ -419,6 +419,7 @@ fn origin_label(o: &str) -> &'static str {
         "declaration" => "déclaration",
         "cloture" => "clôture",
         "admin" => "scolarité",
+        "import" => "ancien pointage",
         _ => "",
     }
 }
@@ -440,6 +441,7 @@ fn event_text(e: &db::EventRow) -> String {
         "ligne_restauree" => "Ligne restaurée".into(),
         "feuille_supprimee" => "Feuille supprimée".into(),
         "feuille_restauree" => "Feuille restaurée".into(),
+        "import" => format!("Importée de l'ancien pointage ({})", e.new_value.clone().unwrap_or_default()),
         other => other.into(),
     }
 }

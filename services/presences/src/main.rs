@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod db;
 mod domain;
+mod import;
 mod jobs;
 mod qfq;
 mod routes;
