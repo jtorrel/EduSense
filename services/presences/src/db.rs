@@ -109,6 +109,7 @@ pub struct AdminRow {
 /// Une ligne de présence avec son activité (historique d'un étudiant, export).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct HistoryRow {
+    pub attendance_id: u32,
     pub student_email: String,
     pub student_name: String,
     pub state: String,
@@ -729,35 +730,109 @@ pub async fn delete_attachment(pool: &MySqlPool, id: u32, actor: &str) -> sqlx::
 
 // ---------------------------------------------------------------- étudiants
 
-const HISTORY_SELECT: &str = "SELECT t.student_email, t.student_name, t.state, t.origin, \
+const HISTORY_SELECT: &str = "SELECT t.id AS attendance_id, t.student_email, t.student_name, t.state, t.origin, \
      t.declared_at, t.comment, (t.deleted_at IS NOT NULL) AS line_deleted, a.source, a.source_id, a.label, \
      a.module, a.start_at, a.end_at, a.end_estimated, (a.deleted_at IS NOT NULL) AS sheet_deleted \
      FROM attendances t JOIN activities a ON a.id = t.activity_id";
 
+/// Lignes d'un étudiant, de la plus récente à la plus ancienne, éventuellement limitées aux
+/// activités qui commencent dans [from, to[ (année universitaire).
 pub async fn history_for_student(
     pool: &MySqlPool,
     email: &str,
     include_deleted: bool,
+    period: Option<(DateTime<Utc>, DateTime<Utc>)>,
 ) -> sqlx::Result<Vec<HistoryRow>> {
-    let filter = if include_deleted { "" } else { " AND t.deleted_at IS NULL AND a.deleted_at IS NULL" };
-    sqlx::query_as(AssertSqlSafe(format!(
-        "{HISTORY_SELECT} WHERE t.student_email = ?{filter} ORDER BY a.start_at DESC, a.id DESC"
-    )))
-    .bind(email)
-    .fetch_all(pool)
-    .await
+    let mut q = QueryBuilder::<MySql>::new(HISTORY_SELECT);
+    q.push(" WHERE t.student_email = ").push_bind(email.to_string());
+    if !include_deleted {
+        q.push(" AND t.deleted_at IS NULL AND a.deleted_at IS NULL");
+    }
+    if let Some((from, to)) = period {
+        q.push(" AND a.start_at >= ").push_bind(from).push(" AND a.start_at < ").push_bind(to);
+    }
+    q.push(" ORDER BY a.start_at DESC, a.id DESC");
+    q.build_query_as().fetch_all(pool).await
 }
 
-pub async fn search_students(pool: &MySqlPool, q: &str) -> sqlx::Result<Vec<(String, String)>> {
-    let like = format!("%{}%", escape_like(q));
-    sqlx::query_as(
-        "SELECT student_email, MAX(student_name) FROM attendances \
-         WHERE student_email LIKE ? OR student_name LIKE ? GROUP BY student_email ORDER BY MAX(student_name) LIMIT 50",
-    )
-    .bind(&like)
-    .bind(&like)
-    .fetch_all(pool)
-    .await
+pub async fn attachments_for_attendances(pool: &MySqlPool, ids: &[u32]) -> sqlx::Result<Vec<AttachmentInfo>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut q = QueryBuilder::<MySql>::new(
+        "SELECT id, attendance_id, filename, size_bytes, added_by, added_at FROM attachments WHERE attendance_id IN (",
+    );
+    let mut sep = q.separated(", ");
+    for id in ids {
+        sep.push_bind(*id);
+    }
+    q.push(") ORDER BY added_at, id");
+    q.build_query_as().fetch_all(pool).await
+}
+
+/// Totaux d'un étudiant sur une période (lignes et feuilles non supprimées).
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
+pub struct StudentTotals {
+    pub student_email: String,
+    pub student_name: String,
+    pub present: i64,
+    pub retard: i64,
+    pub absence_injustifiee: i64,
+    pub absence_justifiee: i64,
+    pub total: i64,
+}
+
+/// Quels étudiants : tous ceux qui ont des lignes, une liste d'adresses, ou une recherche.
+pub enum Who<'a> {
+    All,
+    Emails(&'a [String]),
+    Search(&'a str),
+}
+
+pub async fn student_totals(
+    pool: &MySqlPool,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    who: Who<'_>,
+) -> sqlx::Result<Vec<StudentTotals>> {
+    let mut q = QueryBuilder::<MySql>::new(
+        "SELECT t.student_email, MAX(t.student_name) AS student_name, \
+         CAST(COALESCE(SUM(t.state = 'present'), 0) AS SIGNED) AS present, \
+         CAST(COALESCE(SUM(t.state = 'retard'), 0) AS SIGNED) AS retard, \
+         CAST(COALESCE(SUM(t.state = 'absence_injustifiee'), 0) AS SIGNED) AS absence_injustifiee, \
+         CAST(COALESCE(SUM(t.state = 'absence_justifiee'), 0) AS SIGNED) AS absence_justifiee, \
+         COUNT(*) AS total FROM attendances t JOIN activities a ON a.id = t.activity_id \
+         WHERE t.deleted_at IS NULL AND a.deleted_at IS NULL AND a.start_at >= ",
+    );
+    q.push_bind(from).push(" AND a.start_at < ").push_bind(to);
+    match who {
+        Who::All => {}
+        Who::Emails(list) => {
+            if list.is_empty() {
+                return Ok(vec![]);
+            }
+            q.push(" AND t.student_email IN (");
+            let mut sep = q.separated(", ");
+            for e in list {
+                sep.push_bind(e.clone());
+            }
+            q.push(")");
+        }
+        Who::Search(term) => {
+            let like = format!("%{}%", escape_like(term));
+            q.push(" AND (t.student_email LIKE ").push_bind(like.clone());
+            q.push(" OR t.student_name LIKE ").push_bind(like).push(")");
+        }
+    }
+    q.push(" GROUP BY t.student_email ORDER BY MAX(t.student_name), t.student_email LIMIT 2000");
+    q.build_query_as().fetch_all(pool).await
+}
+
+/// Première et dernière activité enregistrées (pour la liste des années universitaires).
+pub async fn activity_range(pool: &MySqlPool) -> sqlx::Result<Option<(DateTime<Utc>, DateTime<Utc>)>> {
+    let r: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+        sqlx::query_as("SELECT MIN(start_at), MAX(start_at) FROM activities").fetch_one(pool).await?;
+    Ok(r.0.zip(r.1))
 }
 
 fn escape_like(s: &str) -> String {

@@ -4,11 +4,11 @@ Feuille de présence numérique de la Normandie Web School.
 Spécification : `presences/spec-v1.md` dans le projet EduSense.
 
 - **Étudiant** : scanne le QR code affiché sur les écrans de l'école, **depuis le Wi-Fi de l'école**, se connecte avec Google et confirme sa présence à une activité de son planning. Il consulte son historique.
-- **Admin (scolarité)** : consulte les feuilles, requalifie un état, justifie une absence (commentaire et/ou pièce jointe), exporte en CSV, surveille les anomalies.
+- **Admin (scolarité)** : consulte les feuilles du jour, change l'état d'une présence depuis la feuille **ou depuis la fiche de l'étudiant** (boutons d'état ; commentaire facultatif), justifie une absence (commentaire et/ou pièce jointe, obligatoire pour justifier), suit les étudiants par année universitaire et par groupe, exporte en CSV, surveille les anomalies.
 - **Superadmin** : en plus, supprime et restaure des lignes ou des feuilles, supprime définitivement une pièce jointe, gère les admins.
 
 Stack : axum · askama (pages générées côté serveur) · sqlx (MySQL) · connexion Google OAuth.
-Le planning et la liste des étudiants attendus viennent de **qui-fait-quoi v1.2 ou plus récent** (fin d'activité toujours renseignée).
+Le planning et la liste des étudiants attendus viennent de **qui-fait-quoi v1.2 ou plus récent** (fin d'activité toujours renseignée). Le filtre par groupe de la page « Étudiants » demande **qui-fait-quoi v1.3** (`GET /groupes`) ; avec une version antérieure, il est simplement désactivé.
 
 ## Les quatre états
 
@@ -106,7 +106,7 @@ cargo test -p presences                     # règles métier (états, réseau, 
 DEV_LOGIN=1 cargo run -p presences --features dev-login
 ```
 
-**Bout en bout** (`scripts/smoke-test.sh`, 82 vérifications) : le service lancé en `dev-login`, relié à qui-fait-quoi branché sur l'ERP fictif. Le script crée dans l'ERP fictif des séances « maintenant » (identifiants 9001 à 9006) et remet leurs feuilles à zéro ; il peut être relancé. Il couvre le QR code (calculé indépendamment avec `openssl`), le filtrage réseau (y compris un faux `X-Forwarded-For`), les états à l'heure et en retard, le refus hors planning, l'appareil prêté, la clôture, les actions admin (justificatif, requalification), les suppressions et restaurations superadmin, et la suppression définitive d'une pièce jointe.
+**Bout en bout** (`scripts/smoke-test.sh`, 103 vérifications) : le service lancé en `dev-login`, relié à qui-fait-quoi branché sur l'ERP fictif. Le script crée dans l'ERP fictif des séances « maintenant » (identifiants 9001 à 9006) et remet leurs feuilles à zéro ; il peut être relancé. Il couvre le QR code (calculé indépendamment avec `openssl`), le filtrage réseau (y compris un faux `X-Forwarded-For`), les états à l'heure et en retard, le refus hors planning, l'appareil prêté, la clôture, les actions admin (justificatif, requalification sans commentaire, modification depuis la fiche étudiant avec retour sur la fiche), les feuilles du jour et leurs filtres, les filtres par année et par groupe, les suppressions et restaurations superadmin, et la suppression définitive d'une pièce jointe.
 
 ```bash
 # ERP fictif + base du service
@@ -146,7 +146,7 @@ src/
   auth.rs          OAuth Google, session (repris de l'outil d'avis)
   web.rs           état partagé, erreurs, IP du client, cookies d'appareil et de scan
   routes/          student.rs (scan, déclaration, historique), screen.rs (QR des écrans), admin.rs
-templates/         HTML (askama)
+templates/         HTML (askama) ; macros.html : formulaire « modifier / justifier » commun
 migrations/        schéma SQL
 scripts/           test de bout en bout
 ```

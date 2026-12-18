@@ -143,10 +143,14 @@ check "admin : pages admin accessibles hors de l'école" "$(code adm -H "X-Forwa
 printf '%%PDF-1.4 certificat de test' > "$TMP/certif.pdf"
 printf '<html>pas un pdf</html>' > "$TMP/faux.pdf"
 modif() { code "$1" -X POST -F "csrf=$2" -F "email=$3" -F "state=$4" "${@:5}" "$BASE/admin/activites/seance/9003/modifier"; }
-check "requalifier sans commentaire → refus" "$(modif adm "$T_ADM" "$ETU" present)" 422
+check "requalifier sans commentaire → accepté" "$(modif adm "$T_ADM" "$ETU" present)" 303
+contains "feuille : requalifiée en présent" adm "$BASE/admin/activites/seance/9003" "Absence injustifiée → Présent"
+check "justifier sans commentaire ni pièce jointe → refus" "$(modif adm "$T_ADM" "$ETU" absence_justifiee)" 422
+check "sans état choisi → refus" "$(code adm -X POST -F "csrf=$T_ADM" -F "email=$ETU" -F "comment=x" "$BASE/admin/activites/seance/9003/modifier")" 422
 check "justificatif qui n'est pas un PDF/image → refus" "$(modif adm "$T_ADM" "$ETU" absence_justifiee -F "file=@$TMP/faux.pdf")" 422
 check "justifier avec une pièce jointe seule" "$(modif adm "$T_ADM" "$ETU" absence_justifiee -F "file=@$TMP/certif.pdf;filename=certificat médical.pdf")" 303
 contains "feuille : absence justifiée" adm "$BASE/admin/activites/seance/9003" "Absence justifiée"
+check "même état, rien d'ajouté → refus" "$(modif adm "$T_ADM" "$ETU" absence_justifiee)" 422
 PIECE=$(page adm "$BASE/admin/activites/seance/9003" | grep -o 'href="/admin/pieces/[0-9]*"' | head -1 | grep -o '[0-9]*')
 check "pièce jointe téléchargeable (admin)" "$(code adm "$BASE/admin/pieces/$PIECE")" 200
 check "pièce jointe : type PDF" "$(curl -s -o /dev/null -w '%{content_type}' -b "$TMP/adm" "$BASE/admin/pieces/$PIECE")" application/pdf
@@ -158,6 +162,30 @@ check "étudiant non attendu → refus" "$(modif adm "$T_ADM" "$AUTRE" present -
 check "avant clôture, l'admin peut fixer un état" "$(code adm -X POST -F "csrf=$T_ADM" -F "email=$ETU" -F "state=present" -F "comment=Badge oublié" "$BASE/admin/activites/seance/9004/modifier")" 303
 contains "export CSV" adm "$BASE/admin/export.csv?du=$(date +%Y-%m-%d)&au=$(date +%Y-%m-%d)" "Test terminé"
 contains "recherche d'un étudiant" adm "$BASE/admin/etudiants?q=alice" "$ETU"
+
+echo "== Feuilles du jour, fiche étudiant, filtres"
+location() { local jar=$1; shift; curl -s -o /dev/null -D - -b "$TMP/$jar" -c "$TMP/$jar" "$@" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p'; }
+Y=$(date +%Y); [ "$(date +%m)" -lt 9 ] && Y=$((Y - 1))
+contains "feuilles : cartes avec barre de répartition" adm "$BASE/admin/activites" 'class="bar"'
+contains "feuilles : résumé de la journée" adm "$BASE/admin/activites" "abs. injustifiées"
+contains "feuilles : filtre « ouvertes »" adm "$BASE/admin/activites?filtre=ouvertes" "Test en retard"
+contains "feuilles : filtre « ouvertes » sans les clôturées" adm "$BASE/admin/activites?filtre=ouvertes" "Test terminé" no
+contains "feuilles : filtre « absences à traiter »" adm "$BASE/admin/activites?filtre=a_traiter" "Test terminé"
+contains "fiche : séance de l'année" adm "$BASE/admin/etudiants/$ETU?annee=$Y" "Test terminé"
+contains "fiche : boutons d'état" adm "$BASE/admin/etudiants/$ETU?annee=$Y" 'class="seg absence_justifiee"'
+contains "fiche : pièce jointe listée" adm "$BASE/admin/etudiants/$ETU?annee=$Y" "certificat"
+contains "fiche : autre année vide" adm "$BASE/admin/etudiants/$ETU?annee=$((Y - 1))" "Test terminé" no
+LIGNE_FICHE=$(page adm "$BASE/admin/etudiants/$ETU?annee=$Y" | grep -o '<li id="l[0-9]*"' | head -1 | sed 's/.*id="\(l[0-9]*\)"/\1/')
+RETOUR=$(location adm -X POST -F "csrf=$T_ADM" -F "email=$ETU2" -F "state=present" -F "retour=/admin/etudiants/$ETU2?annee=$Y" -F "ancre=$LIGNE_FICHE" "$BASE/admin/activites/seance/9003/modifier")
+check "modifier depuis la fiche : retour sur la fiche" "$RETOUR" "/admin/etudiants/$ETU2?annee=$Y&msg=changed#$LIGNE_FICHE"
+contains "modification visible sur la fiche" adm "$BASE/admin/etudiants/$ETU2?annee=$Y" "En retard → Présent\|Présent"
+RETOUR=$(location adm -X POST -F "csrf=$T_ADM" -F "email=$ETU2" -F "state=retard" -F "retour=https://exemple.invalid/" "$BASE/admin/activites/seance/9003/modifier")
+check "adresse de retour extérieure ignorée" "$RETOUR" "/admin/activites/seance/9003?msg=changed"
+contains "étudiants : filtre par groupe" adm "$BASE/admin/etudiants?annee=$Y&groupe=1" "$ETU2"
+contains "étudiants : nom du groupe affiché" adm "$BASE/admin/etudiants?annee=$Y&groupe=1" "dans «"
+contains "étudiants : autre groupe sans alice" adm "$BASE/admin/etudiants?annee=$Y&groupe=2" "$ETU" no
+contains "étudiants : liste des groupes (qui-fait-quoi v1.3)" adm "$BASE/admin/etudiants" '<option value="1"'
+check "étudiants : tri par absences" "$(code adm "$BASE/admin/etudiants?annee=$Y&tri=absences")" 200
 
 echo "== Superadmin : suppressions"
 LIGNE=$(page super "$BASE/admin/activites/seance/9001" | grep -o 'action="/admin/lignes/[0-9]*/supprimer"' | head -1 | grep -o '[0-9]*')

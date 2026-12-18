@@ -28,6 +28,7 @@ pub struct SheetQuery {
     msg: Option<String>,
     supprimes: Option<String>,
     date: Option<String>,
+    filtre: Option<String>,
 }
 
 fn show_deleted(user: &CurrentUser, q: &Option<String>) -> bool {
@@ -59,11 +60,77 @@ fn activity_from_row(r: &ActivityRow) -> Activity {
     }
 }
 
-fn phase(state: &AppState, start: DateTime<Utc>, end: DateTime<Utc>, now: DateTime<Utc>) -> &'static str {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Upcoming,
+    Open,
+    Closing,
+    Closed,
+    Deleted,
+}
+
+impl Phase {
+    fn label(self) -> &'static str {
+        match self {
+            Phase::Upcoming => "À venir",
+            Phase::Open => "Déclarations ouvertes",
+            Phase::Closing => "Clôture en cours",
+            Phase::Closed => "Clôturée",
+            Phase::Deleted => "Supprimée",
+        }
+    }
+    fn class(self) -> &'static str {
+        match self {
+            Phase::Upcoming => "avenir",
+            Phase::Open => "ouverte",
+            Phase::Closing => "attente",
+            Phase::Closed => "cloturee",
+            Phase::Deleted => "deleted",
+        }
+    }
+}
+
+fn time_phase(state: &AppState, start: DateTime<Utc>, end: DateTime<Utc>, now: DateTime<Utc>) -> Phase {
     match domain::window(now, start, end, state.config.opening_minutes) {
-        Window::TooEarly => "À venir",
-        Window::Open => "Déclarations ouvertes",
-        Window::Closed => "Clôture en cours",
+        Window::TooEarly => Phase::Upcoming,
+        Window::Open => Phase::Open,
+        Window::Closed => Phase::Closing,
+    }
+}
+
+fn phase(state: &AppState, start: DateTime<Utc>, end: DateTime<Utc>, now: DateTime<Utc>) -> &'static str {
+    time_phase(state, start, end, now).label()
+}
+
+/// Un morceau de la barre de répartition.
+pub struct Segment {
+    pub class: &'static str,
+    pub pct: String,
+    pub n: i64,
+    pub title: &'static str,
+}
+
+fn bar(counts: &Counts, waiting: i64) -> Vec<Segment> {
+    let base = (counts.total + waiting).max(1) as f64;
+    [
+        ("present", counts.present, "Présents"),
+        ("retard", counts.retard, "Retards"),
+        ("absence_injustifiee", counts.absence_injustifiee, "Absences injustifiées"),
+        ("absence_justifiee", counts.absence_justifiee, "Absences justifiées"),
+        ("attente", waiting, "Pas encore déclarés"),
+    ]
+    .into_iter()
+    .filter(|(_, n, _)| *n > 0)
+    .map(|(class, n, title)| Segment { class, pct: format!("{:.2}", n as f64 * 100.0 / base), n, title })
+    .collect()
+}
+
+/// Taux de présence (présents + retards) sur les lignes enregistrées, « — » sans ligne.
+fn rate(counts: &Counts) -> String {
+    if counts.total == 0 {
+        "—".into()
+    } else {
+        format!("{} %", ((counts.present + counts.retard) * 100 + counts.total / 2) / counts.total)
     }
 }
 
@@ -73,12 +140,37 @@ pub struct DayRow {
     pub url: String,
     pub label: String,
     pub module: String,
-    pub when: String,
-    pub status: &'static str,
-    pub deleted: bool,
-    pub expected: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub phase: Phase,
+    pub expected: i64,
+    pub waiting: i64,
     pub counts: Counts,
+    pub bar: Vec<Segment>,
+    pub rate: String,
     start: DateTime<Utc>,
+}
+
+impl DayRow {
+    pub fn phase_label(&self) -> &'static str {
+        self.phase.label()
+    }
+    pub fn phase_class(&self) -> &'static str {
+        self.phase.class()
+    }
+    pub fn deleted(&self) -> bool {
+        self.phase == Phase::Deleted
+    }
+    pub fn open(&self) -> bool {
+        self.phase == Phase::Open
+    }
+}
+
+pub struct Chip {
+    pub label: &'static str,
+    pub url: String,
+    pub n: usize,
+    pub active: bool,
 }
 
 #[derive(Template)]
@@ -91,7 +183,13 @@ struct DayPage {
     prev: String,
     next: String,
     today: String,
+    is_today: bool,
     rows: Vec<DayRow>,
+    chips: Vec<Chip>,
+    total_activities: usize,
+    total_rate: String,
+    total_counts: Counts,
+    total_waiting: i64,
     planning_error: Option<&'static str>,
     superadmin: bool,
     showing_deleted: bool,
@@ -106,6 +204,7 @@ pub async fn day(
     let deleted = show_deleted(&user, &q.supprimes);
     let now = Utc::now();
     let (from, to) = day_bounds(date);
+    let end_text = |t: DateTime<Utc>, est: bool| if est { format!("~{}", fmt_time(t)) } else { fmt_time(t) };
 
     let mut rows: BTreeMap<String, DayRow> = BTreeMap::new();
     let mut planning_error = None;
@@ -120,11 +219,14 @@ pub async fn day(
                     url: sheet_url(&a.source, a.id),
                     label: a.label.clone(),
                     module: a.module.clone().filter(|m| *m != a.label).unwrap_or_default(),
-                    when: fmt_activity_when(a.start, a.end, a.end_estimated),
-                    status: phase(&state, a.start, a.end, now),
-                    deleted: false,
-                    expected: students.len().to_string(),
+                    start_time: fmt_time(a.start),
+                    end_time: end_text(a.end, a.end_estimated),
+                    phase: time_phase(&state, a.start, a.end, now),
+                    expected: students.len() as i64,
+                    waiting: 0,
                     counts: Counts::default(),
+                    bar: vec![],
+                    rate: String::new(),
                     start: a.start,
                 });
             }
@@ -140,48 +242,95 @@ pub async fn day(
             rows.remove(&a.key());
             continue;
         }
-        let status = if a.deleted_at.is_some() {
-            "Supprimée"
+        let phase = if a.deleted_at.is_some() {
+            Phase::Deleted
         } else if a.closed_at.is_some() {
-            "Clôturée"
+            Phase::Closed
         } else {
-            phase(&state, a.start_at, a.end_at, now)
+            time_phase(&state, a.start_at, a.end_at, now)
         };
-        let expected = rows.get(&a.key()).map(|r| r.expected.clone());
+        let expected = match (phase, rows.get(&a.key())) {
+            (Phase::Closed, _) | (_, None) => counts.total,
+            (_, Some(r)) => r.expected.max(counts.total),
+        };
         rows.insert(a.key(), DayRow {
             url: sheet_url(&a.source, a.source_id),
             label: a.label.clone(),
             module: a.module.clone().filter(|m| *m != a.label).unwrap_or_default(),
-            when: fmt_activity_when(a.start_at, a.end_at, a.end_estimated),
-            status,
-            deleted: a.deleted_at.is_some(),
-            expected: if a.closed_at.is_some() { counts.total.to_string() } else { expected.unwrap_or_else(|| "?".into()) },
+            start_time: fmt_time(a.start_at),
+            end_time: end_text(a.end_at, a.end_estimated),
+            phase,
+            expected,
+            waiting: 0,
             counts,
+            bar: vec![],
+            rate: String::new(),
             start: a.start_at,
         });
     }
     // Activité du planning dont la feuille enregistrée est datée d'un autre jour (horaire changé
     // dans l'ERP après la clôture) : on affiche l'état de la feuille, pas « clôture en cours ».
     for (key, r) in rows.iter_mut() {
-        if r.counts.total > 0 || r.status != "Clôture en cours" {
+        if r.counts.total > 0 || r.phase != Phase::Closing {
             continue;
         }
         if let Some((source, id)) = key.split_once(':').and_then(|(s, i)| Some((s, i.parse::<i32>().ok()?)))
             && let Some(a) = db::get_activity(&state.pool, source, id).await?
         {
             if a.deleted_at.is_some() {
-                r.status = "Supprimée";
-                r.deleted = true;
+                r.phase = Phase::Deleted;
             } else if a.closed_at.is_some() {
-                r.status = "Clôturée (horaire modifié depuis)";
+                r.phase = Phase::Closed;
                 r.counts = db::counts(&state.pool, a.id).await?;
-                r.expected = r.counts.total.to_string();
+                r.expected = r.counts.total;
             }
         }
     }
-    rows.retain(|_, r| !r.deleted || deleted);
+    rows.retain(|_, r| r.phase != Phase::Deleted || deleted);
     let mut rows: Vec<DayRow> = rows.into_values().collect();
     rows.sort_by(|a, b| a.start.cmp(&b.start).then(a.label.cmp(&b.label)));
+
+    let mut total = Counts::default();
+    let mut total_waiting = 0;
+    for r in rows.iter_mut() {
+        r.waiting = if matches!(r.phase, Phase::Closed | Phase::Deleted) { 0 } else { (r.expected - r.counts.total).max(0) };
+        r.bar = bar(&r.counts, r.waiting);
+        r.rate = rate(&r.counts);
+        if r.phase != Phase::Deleted {
+            total.present += r.counts.present;
+            total.retard += r.counts.retard;
+            total.absence_injustifiee += r.counts.absence_injustifiee;
+            total.absence_justifiee += r.counts.absence_justifiee;
+            total.total += r.counts.total;
+            total_waiting += r.waiting;
+        }
+    }
+
+    // Filtres rapides.
+    let filter = q.filtre.as_deref().unwrap_or("");
+    let base_url = |f: &str| {
+        let mut u = format!("/admin/activites?date={date}");
+        if !f.is_empty() {
+            u.push_str(&format!("&filtre={f}"));
+        }
+        if deleted {
+            u.push_str("&supprimes=1");
+        }
+        u
+    };
+    let n_open = rows.iter().filter(|r| r.open()).count();
+    let n_todo = rows.iter().filter(|r| r.counts.absence_injustifiee > 0 && !r.deleted()).count();
+    let chips = vec![
+        Chip { label: "Toutes", url: base_url(""), n: rows.len(), active: filter.is_empty() },
+        Chip { label: "Ouvertes", url: base_url("ouvertes"), n: n_open, active: filter == "ouvertes" },
+        Chip { label: "Absences à traiter", url: base_url("a_traiter"), n: n_todo, active: filter == "a_traiter" },
+    ];
+    let total_activities = rows.iter().filter(|r| !r.deleted()).count();
+    match filter {
+        "ouvertes" => rows.retain(|r| r.open()),
+        "a_traiter" => rows.retain(|r| r.counts.absence_injustifiee > 0 && !r.deleted()),
+        _ => {}
+    }
 
     render(&DayPage {
         nav: Nav::of(&user),
@@ -191,7 +340,13 @@ pub async fn day(
         prev: (date - Duration::days(1)).to_string(),
         next: (date + Duration::days(1)).to_string(),
         today: today_paris().to_string(),
+        is_today: date == today_paris(),
         rows,
+        chips,
+        total_activities,
+        total_rate: rate(&total),
+        total_counts: total,
+        total_waiting,
         planning_error,
         superadmin: user.role.is_superadmin(),
         showing_deleted: deleted,
@@ -208,6 +363,7 @@ pub struct FileView {
 }
 
 pub struct LineView {
+    pub anchor: String,
     pub attendance_id: Option<u32>,
     pub email: String,
     pub name: String,
@@ -247,11 +403,15 @@ struct SheetPage {
     lines: Vec<LineView>,
     counts: Counts,
     waiting: usize,
+    rate: String,
+    bar: Vec<Segment>,
     events: Vec<EventView>,
     superadmin: bool,
     showing_deleted: bool,
     editable: bool,
     max_mb: usize,
+    edit_url: String,
+    back: String,
 }
 
 fn origin_label(o: &str) -> &'static str {
@@ -370,6 +530,7 @@ pub async fn sheet(
     let mut views: Vec<LineView> = lines
         .iter()
         .map(|l| LineView {
+            anchor: format!("l{}", l.id),
             attendance_id: Some(l.id),
             email: l.student_email.clone(),
             name: l.student_name.clone(),
@@ -396,6 +557,7 @@ pub async fn sheet(
             }
             waiting += 1;
             views.push(LineView {
+                anchor: format!("n{waiting}"),
                 attendance_id: None,
                 email,
                 name: s.display_name(),
@@ -457,12 +619,16 @@ pub async fn sheet(
         status,
         planning_note,
         lines: views,
+        rate: rate(&counts),
+        bar: bar(&counts, waiting as i64),
         counts,
         waiting,
         events,
         superadmin,
         showing_deleted,
         max_mb: domain::MAX_ATTACHMENT_BYTES / (1024 * 1024),
+        edit_url: format!("{}/modifier", sheet_url(source, id)),
+        back: if showing_deleted { format!("{}?supprimes=1", sheet_url(source, id)) } else { sheet_url(source, id) },
     })
 }
 
@@ -474,10 +640,37 @@ struct ChangeForm {
     state: String,
     comment: String,
     file: Option<(String, Vec<u8>)>,
+    /// Page où revenir après l'enregistrement (feuille ou fiche étudiant).
+    back: String,
+    /// Ancre de la ligne modifiée, pour retomber au même endroit.
+    anchor: String,
+}
+
+/// Adresse de retour acceptée : une page admin du service (jamais un autre site).
+fn safe_back(back: &str, anchor: &str, fallback: String) -> String {
+    let ok_path = (back.starts_with("/admin/activites/") || back.starts_with("/admin/etudiants/"))
+        && !back.contains("//")
+        && back.chars().all(|c| c.is_ascii_graphic() && c != '\\' && c != '#');
+    let mut url = if ok_path { back.to_string() } else { fallback };
+    url.push(if url.contains('?') { '&' } else { '?' });
+    url.push_str("msg=changed");
+    if !anchor.is_empty() && anchor.len() <= 40 && anchor.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        url.push('#');
+        url.push_str(anchor);
+    }
+    url
 }
 
 async fn read_change_form(mut mp: Multipart) -> AppResult<ChangeForm> {
-    let mut f = ChangeForm { csrf: String::new(), email: String::new(), state: String::new(), comment: String::new(), file: None };
+    let mut f = ChangeForm {
+        csrf: String::new(),
+        email: String::new(),
+        state: String::new(),
+        comment: String::new(),
+        file: None,
+        back: String::new(),
+        anchor: String::new(),
+    };
     let too_big = || {
         AppError::BadRequest(format!(
             "La pièce jointe dépasse {} Mo.",
@@ -494,12 +687,14 @@ async fn read_change_form(mut mp: Multipart) -> AppResult<ChangeForm> {
                     f.file = Some((filename, bytes.to_vec()));
                 }
             }
-            "csrf" | "email" | "state" | "comment" => {
+            "csrf" | "email" | "state" | "comment" | "retour" | "ancre" => {
                 let v = field.text().await.map_err(|_| AppError::BadRequest("Formulaire illisible.".into()))?;
                 match name.as_str() {
                     "csrf" => f.csrf = v,
                     "email" => f.email = v,
                     "state" => f.state = v,
+                    "retour" => f.back = v,
+                    "ancre" => f.anchor = v,
                     _ => f.comment = v,
                 }
             }
@@ -522,7 +717,7 @@ pub async fn change(
     let source = valid_source(&source)?;
     let f = read_change_form(mp).await?;
     check_csrf(&user, &f.csrf)?;
-    let target = State::parse(&f.state).ok_or_else(|| invalid("État inconnu.".into()))?;
+    let target = State::parse(&f.state).ok_or_else(|| invalid("Choisissez un état.".into()))?;
     let email = normalize_email(&f.email);
 
     let file = match f.file {
@@ -537,10 +732,6 @@ pub async fn change(
             Some(NewFile { filename: domain::clean_filename(&name), mime, content: bytes, sha256 })
         }
     };
-    // Validation avant tout appel réseau (le même contrôle est refait en transaction).
-    if file.is_none() && f.comment.trim().is_empty() {
-        domain::validate_change(None, target, "", false).map_err(invalid)?;
-    }
 
     // Activité : la copie en base si elle existe, sinon le planning.
     let row = db::get_activity(&state.pool, source, id).await?;
@@ -571,7 +762,7 @@ pub async fn change(
     };
 
     match db::admin_change(&state.pool, &activity, &email, &name, profile, target, &f.comment, file, &user.email).await? {
-        Changed::Ok => Ok(Redirect::to(&format!("{}?msg=changed", sheet_url(source, id))).into_response()),
+        Changed::Ok => Ok(Redirect::to(&safe_back(&f.back, &f.anchor, sheet_url(source, id))).into_response()),
         Changed::Invalid(m) => Err(invalid(m)),
         Changed::Deleted => Err(invalid("Cette ligne ou cette feuille a été supprimée.".into())),
     }
@@ -698,9 +889,54 @@ pub async fn restore_sheet(
 
 // ---------------------------------------------------------------- étudiants
 
+/// Années universitaires proposées : de la première activité enregistrée à l'année en cours.
+async fn year_choices(state: &AppState, selected: i32) -> AppResult<Vec<Opt>> {
+    let current = domain::academic_year(Utc::now());
+    let (first, last) = match db::activity_range(&state.pool).await? {
+        Some((a, b)) => (domain::academic_year(a).min(current), domain::academic_year(b).max(current)),
+        None => (current, current),
+    };
+    Ok((first..=last)
+        .rev()
+        .map(|n| Opt { value: n.to_string(), label: domain::academic_year_label(n), selected: n == selected })
+        .collect())
+}
+
+/// Année demandée (`annee=2026`), l'année en cours par défaut. `annee=toutes` : pas de filtre.
+fn selected_year(raw: &Option<String>) -> Option<i32> {
+    match raw.as_deref().map(str::trim) {
+        Some("toutes") => None,
+        Some(v) => v.parse().ok().filter(|n| (2000..=2100).contains(n)).or(Some(domain::academic_year(Utc::now()))),
+        None => Some(domain::academic_year(Utc::now())),
+    }
+}
+
+/// Date à laquelle on regarde la composition d'un groupe : aujourd'hui pendant l'année en cours,
+/// sinon le 15 janvier de l'année choisie (milieu d'année, après les éventuels changements de rentrée).
+fn group_date(year: i32) -> chrono::NaiveDate {
+    let today = today_paris();
+    if domain::academic_year(Utc::now()) == year {
+        today
+    } else {
+        chrono::NaiveDate::from_ymd_opt(year + 1, 1, 15).unwrap_or(today)
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct StudentsQuery {
     q: Option<String>,
+    annee: Option<String>,
+    groupe: Option<String>,
+    tri: Option<String>,
+}
+
+pub struct StudentRow {
+    pub url: String,
+    pub email: String,
+    pub name: String,
+    pub counts: Counts,
+    pub rate: String,
+    pub bar: Vec<Segment>,
 }
 
 #[derive(Template)]
@@ -708,8 +944,15 @@ pub struct StudentsQuery {
 struct StudentsPage {
     nav: Option<Nav>,
     q: String,
-    results: Vec<(String, String)>,
-    searched: bool,
+    years: Vec<Opt>,
+    year_param: String,
+    groups: Vec<Opt>,
+    groups_error: Option<&'static str>,
+    group_name: String,
+    sort_by_absences: bool,
+    rows: Vec<StudentRow>,
+    sort_url: String,
+    filtered: bool,
 }
 
 pub async fn students(
@@ -718,72 +961,257 @@ pub async fn students(
     Query(q): Query<StudentsQuery>,
 ) -> AppResult<Response> {
     let term = non_empty(&q.q).map(String::from);
-    let results = match &term {
-        Some(t) if t.chars().count() >= 2 => db::search_students(&state.pool, t).await?,
-        _ => vec![],
+    let year = selected_year(&q.annee).unwrap_or_else(|| domain::academic_year(Utc::now()));
+    let (from, to) = domain::academic_year_bounds(year);
+    let group_id: Option<i32> = non_empty(&q.groupe).and_then(|g| g.parse().ok());
+    let sort_by_absences = q.tri.as_deref() == Some("absences");
+
+    // Groupes de l'ERP (qui-fait-quoi ≥ v1.3).
+    let (groups, groups_error) = match state.qfq.groups().await {
+        Ok(list) => (
+            list.into_iter()
+                .map(|g| Opt { selected: Some(g.id) == group_id, value: g.id.to_string(), label: g.nom })
+                .collect::<Vec<_>>(),
+            None,
+        ),
+        Err(QfqError::NotFound) => (vec![], Some("La liste des groupes demande qui-fait-quoi v1.3 ou plus récent.")),
+        Err(QfqError::Unavailable(e)) => {
+            tracing::error!("{e}");
+            (vec![], Some("Le planning est indisponible : le filtre par groupe ne fonctionne pas pour l'instant."))
+        }
     };
-    render(&StudentsPage { nav: Nav::of(&user), searched: term.is_some(), q: term.unwrap_or_default(), results })
+    let group_name = groups.iter().find(|g| g.selected).map(|g| g.label.clone()).unwrap_or_default();
+
+    let mut totals: Vec<db::StudentTotals> = match group_id {
+        Some(gid) => {
+            let members = match state.qfq.group_students(gid, group_date(year)).await {
+                Ok(m) => m,
+                Err(QfqError::NotFound) => vec![],
+                Err(QfqError::Unavailable(e)) => {
+                    return Err(AppError::Page(StatusCode::SERVICE_UNAVAILABLE, "Planning indisponible", e));
+                }
+            };
+            let emails: Vec<String> = members.iter().map(|m| normalize_email(&m.email)).collect();
+            let found = db::student_totals(&state.pool, from, to, db::Who::Emails(&emails)).await?;
+            let mut by_email: HashMap<String, db::StudentTotals> =
+                found.into_iter().map(|t| (t.student_email.clone(), t)).collect();
+            // Les membres du groupe sans aucune ligne apparaissent aussi (à zéro).
+            let mut seen = std::collections::HashSet::new();
+            members
+                .iter()
+                .filter_map(|m| {
+                    let email = normalize_email(&m.email);
+                    if !seen.insert(email.clone()) {
+                        return None;
+                    }
+                    Some(by_email.remove(&email).unwrap_or(db::StudentTotals {
+                        student_email: email,
+                        student_name: m.display_name(),
+                        ..Default::default()
+                    }))
+                })
+                .collect()
+        }
+        None => match &term {
+            Some(t) => db::student_totals(&state.pool, from, to, db::Who::Search(t)).await?,
+            None => db::student_totals(&state.pool, from, to, db::Who::All).await?,
+        },
+    };
+    if let (Some(_), Some(t)) = (group_id, &term) {
+        let t = t.to_lowercase();
+        totals.retain(|r| r.student_name.to_lowercase().contains(&t) || r.student_email.contains(&t));
+    }
+    if sort_by_absences {
+        totals.sort_by(|a, b| {
+            b.absence_injustifiee
+                .cmp(&a.absence_injustifiee)
+                .then(b.retard.cmp(&a.retard))
+                .then(a.student_name.to_lowercase().cmp(&b.student_name.to_lowercase()))
+        });
+    } else {
+        totals.sort_by_key(|t| t.student_name.to_lowercase());
+    }
+
+    let year_param = year.to_string();
+    let rows = totals
+        .into_iter()
+        .map(|t| {
+            let counts = Counts {
+                present: t.present,
+                retard: t.retard,
+                absence_injustifiee: t.absence_injustifiee,
+                absence_justifiee: t.absence_justifiee,
+                total: t.total,
+            };
+            StudentRow {
+                url: format!("/admin/etudiants/{}?annee={year_param}", t.student_email),
+                email: t.student_email,
+                name: t.student_name,
+                rate: rate(&counts),
+                bar: bar(&counts, 0),
+                counts,
+            }
+        })
+        .collect();
+
+    let mut sort_url = format!("/admin/etudiants?annee={year_param}");
+    if let Some(g) = group_id {
+        sort_url.push_str(&format!("&groupe={g}"));
+    }
+    if let Some(t) = &term {
+        sort_url.push_str("&q=");
+        sort_url.push_str(&url::form_urlencoded::byte_serialize(t.as_bytes()).collect::<String>());
+    }
+    if !sort_by_absences {
+        sort_url.push_str("&tri=absences");
+    }
+
+    render(&StudentsPage {
+        nav: Nav::of(&user),
+        filtered: term.is_some() || group_id.is_some(),
+        q: term.unwrap_or_default(),
+        years: year_choices(&state, year).await?,
+        year_param,
+        groups,
+        groups_error,
+        group_name,
+        sort_by_absences,
+        rows,
+        sort_url,
+    })
 }
 
 pub struct StudentLine {
-    pub url: String,
+    pub anchor: String,
+    pub sheet_url: String,
+    pub edit_url: String,
+    pub email: String,
     pub label: String,
     pub when: String,
     pub badge: Badge,
     pub declared: String,
+    pub origin: &'static str,
     pub comment: String,
     pub deleted: bool,
+    pub files: Vec<FileView>,
+    pub options: Vec<Opt>,
 }
 
 #[derive(Template)]
 #[template(path = "admin_student.html")]
 struct StudentPage {
     nav: Option<Nav>,
+    flash: Option<&'static str>,
     email: String,
     name: String,
+    years: Vec<Opt>,
+    all_years: bool,
+    year_param: String,
+    back: String,
     rows: Vec<StudentLine>,
-    totals: Vec<(Badge, usize)>,
+    counts: Counts,
+    rate: String,
+    bar: Vec<Segment>,
     superadmin: bool,
     showing_deleted: bool,
+    max_mb: usize,
+}
+
+#[derive(Deserialize, Default)]
+pub struct StudentQuery {
+    msg: Option<String>,
+    supprimes: Option<String>,
+    annee: Option<String>,
 }
 
 pub async fn student(
     AxState(state): AxState<AppState>,
     AdminUser(user): AdminUser,
     Path(email): Path<String>,
-    Query(q): Query<SheetQuery>,
+    Query(q): Query<StudentQuery>,
 ) -> AppResult<Response> {
     let email = normalize_email(&email);
     let deleted = show_deleted(&user, &q.supprimes);
-    let rows = db::history_for_student(&state.pool, &email, deleted).await?;
-    let name = rows.first().map(|r| r.student_name.clone()).unwrap_or_default();
-    let totals = State::ALL
+    let year = selected_year(&q.annee);
+    let period = year.map(domain::academic_year_bounds);
+    let rows = db::history_for_student(&state.pool, &email, deleted, period).await?;
+    let name = match rows.first() {
+        Some(r) => r.student_name.clone(),
+        None => db::history_for_student(&state.pool, &email, true, None)
+            .await?
+            .first()
+            .map(|r| r.student_name.clone())
+            .unwrap_or_default(),
+    };
+
+    let mut counts = Counts::default();
+    for r in rows.iter().filter(|r| !r.line_deleted && !r.sheet_deleted) {
+        match State::parse(&r.state) {
+            Some(State::Present) => counts.present += 1,
+            Some(State::Retard) => counts.retard += 1,
+            Some(State::AbsenceInjustifiee) => counts.absence_injustifiee += 1,
+            Some(State::AbsenceJustifiee) => counts.absence_justifiee += 1,
+            None => {}
+        }
+        counts.total += 1;
+    }
+
+    let ids: Vec<u32> = rows.iter().map(|r| r.attendance_id).collect();
+    let mut files: HashMap<u32, Vec<FileView>> = HashMap::new();
+    for f in db::attachments_for_attendances(&state.pool, &ids).await? {
+        files.entry(f.attendance_id).or_default().push(FileView {
+            id: f.id,
+            name: f.filename,
+            size: fmt_size(f.size_bytes),
+            added: format!("{} par {}", fmt_datetime(f.added_at), f.added_by),
+        });
+    }
+
+    // Page où revenir après une modification (même année, mêmes options).
+    let year_param = year.map(|y| y.to_string()).unwrap_or_else(|| "toutes".into());
+    let mut back = format!("/admin/etudiants/{email}?annee={year_param}");
+    if deleted {
+        back.push_str("&supprimes=1");
+    }
+
+    let lines = rows
         .iter()
-        .map(|s| {
-            let n = rows.iter().filter(|r| !r.line_deleted && !r.sheet_deleted && r.state == s.as_str()).count();
-            (Badge::of(Some(*s)), n)
+        .map(|r| {
+            let st = State::parse(&r.state);
+            StudentLine {
+                anchor: format!("l{}", r.attendance_id),
+                sheet_url: sheet_url(&r.source, r.source_id),
+                edit_url: format!("{}/modifier", sheet_url(&r.source, r.source_id)),
+                email: email.clone(),
+                label: r.label.clone(),
+                when: fmt_activity_when(r.start_at, r.end_at, r.end_estimated),
+                badge: Badge::of(st),
+                declared: r.declared_at.map(fmt_time_seconds).unwrap_or_default(),
+                origin: origin_label(&r.origin),
+                comment: r.comment.clone().unwrap_or_default(),
+                deleted: r.line_deleted || r.sheet_deleted,
+                files: files.remove(&r.attendance_id).unwrap_or_default(),
+                options: state_options(st),
+            }
         })
         .collect();
-    let rows = rows
-        .iter()
-        .map(|r| StudentLine {
-            url: sheet_url(&r.source, r.source_id),
-            label: r.label.clone(),
-            when: fmt_activity_when(r.start_at, r.end_at, r.end_estimated),
-            badge: Badge::of(State::parse(&r.state)),
-            declared: r.declared_at.map(fmt_time_seconds).unwrap_or_default(),
-            comment: r.comment.clone().unwrap_or_default(),
-            deleted: r.line_deleted || r.sheet_deleted,
-        })
-        .collect();
+
     render(&StudentPage {
         nav: Nav::of(&user),
+        flash: flash_text(q.msg.as_deref()),
         email,
         name,
-        rows,
-        totals,
+        years: year_choices(&state, year.unwrap_or(0)).await?,
+        all_years: year.is_none(),
+        year_param,
+        back,
+        rows: lines,
+        rate: rate(&counts),
+        bar: bar(&counts, 0),
+        counts,
         superadmin: user.role.is_superadmin(),
         showing_deleted: deleted,
+        max_mb: domain::MAX_ATTACHMENT_BYTES / (1024 * 1024),
     })
 }
 

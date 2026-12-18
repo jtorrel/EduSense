@@ -2,15 +2,51 @@
 {% block title %}Étudiants{% endblock %}
 {% block content %}
 <h1>Étudiants</h1>
-<form class="card row" method="get" action="/admin/etudiants">
-  <div><label for="q" style="margin-top:0">Nom ou email</label><input type="search" id="q" name="q" value="{{ q }}" minlength="2" required></div>
-  <div style="flex:0 0 auto"><button class="btn" type="submit">Rechercher</button></div>
+<form class="card filters" method="get" action="/admin/etudiants">
+  <div class="row">
+    <div>
+      <label for="annee" style="margin-top:0">Année universitaire</label>
+      <select id="annee" name="annee">{% for y in years %}<option value="{{ y.value }}"{% if y.selected %} selected{% endif %}>{{ y.label }}</option>{% endfor %}</select>
+    </div>
+    <div>
+      <label for="groupe" style="margin-top:0">Groupe</label>
+      <select id="groupe" name="groupe"{% if groups.is_empty() %} disabled{% endif %}>
+        <option value="">Tous les groupes</option>
+        {% for g in groups %}<option value="{{ g.value }}"{% if g.selected %} selected{% endif %}>{{ g.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="q" style="margin-top:0">Nom ou email</label>
+      <input type="search" id="q" name="q" value="{{ q }}" placeholder="ex. martin">
+    </div>
+  </div>
+  {% if sort_by_absences %}<input type="hidden" name="tri" value="absences">{% endif %}
+  <div class="actions"><button class="btn" type="submit">Filtrer</button>{% if filtered %} <a href="/admin/etudiants?annee={{ year_param }}">Effacer les filtres</a>{% endif %}</div>
+  {% if let Some(e) = groups_error %}<p class="muted">{{ e }}</p>{% endif %}
 </form>
-{% if searched %}
-{% if results.is_empty() %}<div class="card"><p>Aucun étudiant trouvé dans les feuilles de présence.</p></div>{% else %}
-<ul class="list">
-  {% for (email, name) in results %}<li><a class="item" href="/admin/etudiants/{{ email }}"><strong>{{ name }}</strong> <span class="muted">{{ email }}</span></a></li>{% endfor %}
-</ul>
-{% endif %}
+
+<div class="list-head">
+  <p class="muted">{{ rows.len() }} étudiant{% if rows.len() > 1 %}s{% endif %}{% if !group_name.is_empty() %} dans « {{ group_name }} »{% endif %}{% if group_name.is_empty() %} avec au moins une ligne cette année{% endif %}</p>
+  <a class="chip" href="{{ sort_url }}">{% if sort_by_absences %}Trier par nom{% else %}Trier par absences injustifiées{% endif %}</a>
+</div>
+
+{% if rows.is_empty() %}
+<div class="card empty"><p>Aucun étudiant ne correspond.</p></div>
+{% else %}
+<div class="card scroll">
+<table class="simple students">
+  <tr><th>Étudiant</th><th class="num" title="Présents">Prés.</th><th class="num" title="Retards">Ret.</th><th class="num" title="Absences injustifiées">Abs. inj.</th><th class="num" title="Absences justifiées">Abs. just.</th><th>Présence</th></tr>
+  {% for r in rows %}
+  <tr>
+    <td><a href="{{ r.url }}"><strong>{{ r.name }}</strong></a><br><span class="muted">{{ r.email }}</span></td>
+    <td class="num">{{ r.counts.present }}</td>
+    <td class="num">{{ r.counts.retard }}</td>
+    <td class="num{% if r.counts.absence_injustifiee > 0 %} alert{% endif %}">{{ r.counts.absence_injustifiee }}</td>
+    <td class="num">{{ r.counts.absence_justifiee }}</td>
+    <td class="ratecell">{% if r.counts.total > 0 %}<div class="bar small">{% for s in r.bar %}<span class="{{ s.class }}" style="width:{{ s.pct }}%" title="{{ s.title }} : {{ s.n }}"></span>{% endfor %}</div><span class="muted">{{ r.rate }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
 {% endif %}
 {% endblock %}

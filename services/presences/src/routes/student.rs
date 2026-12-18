@@ -355,7 +355,7 @@ pub async fn history(
     user: CurrentUser,
     Query(q): Query<FlashQuery>,
 ) -> AppResult<Response> {
-    let rows = db::history_for_student(&state.pool, &user.email, false).await?;
+    let rows = db::history_for_student(&state.pool, &user.email, false, None).await?;
     let views: Vec<HistoryView> = rows
         .iter()
         .map(|r| {

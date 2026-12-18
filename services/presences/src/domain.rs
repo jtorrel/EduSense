@@ -79,6 +79,33 @@ impl State {
             State::AbsenceJustifiee => "Absence justifiée",
         }
     }
+    /// Libellé court (boutons d'état).
+    pub fn short_label(self) -> &'static str {
+        match self {
+            State::Present => "Présent",
+            State::Retard => "Retard",
+            State::AbsenceInjustifiee => "Abs. injustifiée",
+            State::AbsenceJustifiee => "Abs. justifiée",
+        }
+    }
+}
+
+/// Année universitaire « 2026-2027 » à partir de son année de rentrée.
+pub fn academic_year_label(n: i32) -> String {
+    format!("{n}-{}", n + 1)
+}
+
+/// Bornes UTC d'une année universitaire : [1er septembre N 00:00, 1er septembre N+1 00:00[ (Paris).
+pub fn academic_year_bounds(n: i32) -> (DateTime<Utc>, DateTime<Utc>) {
+    let at = |y: i32| {
+        let day = NaiveDate::from_ymd_opt(y, 9, 1).expect("date valide");
+        Paris
+            .from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("heure valide"))
+            .earliest()
+            .expect("minuit existe le 1er septembre")
+            .with_timezone(&Utc)
+    };
+    (at(n), at(n + 1))
 }
 
 /// Moment de la déclaration par rapport à l'activité.
@@ -221,7 +248,8 @@ pub fn attachment_purge_at(activity_start: DateTime<Utc>) -> DateTime<Utc> {
 // ---------------------------------------------------------------- actions admin
 
 /// Vérifie une modification faite par un admin sur une ligne de présence.
-/// - changer d'état exige un commentaire, sauf pour justifier une absence avec une pièce jointe ;
+/// - changer d'état ne demande rien de plus (le commentaire est facultatif), sauf pour
+///   **justifier** une absence : il faut alors un commentaire ou une pièce jointe ;
 /// - sans changement d'état, il faut au moins un commentaire ou une pièce jointe.
 pub fn validate_change(
     current: Option<State>,
@@ -233,18 +261,15 @@ pub fn validate_change(
     if comment.chars().count() > MAX_COMMENT_LEN {
         return Err(format!("Le commentaire est limité à {MAX_COMMENT_LEN} caractères."));
     }
+    let something_added = !comment.is_empty() || has_file;
     if current == Some(target) {
-        if comment.is_empty() && !has_file {
-            return Err("Rien à enregistrer : ajoutez un commentaire ou une pièce jointe.".into());
+        if !something_added {
+            return Err("Rien à enregistrer : choisissez un autre état, ou ajoutez un commentaire ou une pièce jointe.".into());
         }
         return Ok(());
     }
-    if comment.is_empty() && !(target == State::AbsenceJustifiee && has_file) {
-        return Err(if target == State::AbsenceJustifiee {
-            "Pour justifier une absence, ajoutez un commentaire ou une pièce jointe.".into()
-        } else {
-            "Un commentaire est obligatoire pour changer l'état.".into()
-        });
+    if target == State::AbsenceJustifiee && !something_added {
+        return Err("Pour justifier une absence, ajoutez un commentaire ou une pièce jointe.".into());
     }
     Ok(())
 }
@@ -399,6 +424,17 @@ mod tests {
     }
 
     #[test]
+    fn annees_universitaires() {
+        assert_eq!(academic_year_label(2026), "2026-2027");
+        let (a, b) = academic_year_bounds(2026);
+        assert_eq!(a, t("2026-09-01T00:00:00+02:00"));
+        assert_eq!(b, t("2027-09-01T00:00:00+02:00"));
+        assert_eq!(academic_year(a), 2026);
+        assert_eq!(academic_year(b - chrono::Duration::seconds(1)), 2026);
+        assert_eq!(academic_year(b), 2027);
+    }
+
+    #[test]
     fn purge_des_justificatifs() {
         // Année 2026/2027 → purge le 1er septembre 2028 à minuit (Paris, UTC+2 l'été).
         assert_eq!(academic_year(t("2026-12-01T09:00:00+01:00")), 2026);
@@ -418,20 +454,22 @@ mod tests {
     #[test]
     fn modifications_admin() {
         use State::*;
-        // Requalifier : commentaire obligatoire.
-        assert!(validate_change(Some(Present), Retard, "", false).is_err());
-        assert!(validate_change(Some(Present), Retard, "  ", true).is_err());
+        // Requalifier : le commentaire est facultatif.
+        assert!(validate_change(Some(Present), Retard, "", false).is_ok());
+        assert!(validate_change(Some(AbsenceInjustifiee), Present, "", false).is_ok());
         assert!(validate_change(Some(Present), Retard, "Train en retard", false).is_ok());
-        // Justifier : commentaire et/ou pièce jointe.
+        // Justifier : commentaire et/ou pièce jointe, toujours.
         assert!(validate_change(Some(AbsenceInjustifiee), AbsenceJustifiee, "", false).is_err());
+        assert!(validate_change(Some(AbsenceInjustifiee), AbsenceJustifiee, "  ", false).is_err());
         assert!(validate_change(Some(AbsenceInjustifiee), AbsenceJustifiee, "", true).is_ok());
         assert!(validate_change(Some(AbsenceInjustifiee), AbsenceJustifiee, "Certificat", false).is_ok());
+        assert!(validate_change(None, AbsenceJustifiee, "", false).is_err());
         // Avant clôture, pas encore de ligne.
-        assert!(validate_change(None, Present, "Badge oublié, vu en cours", false).is_ok());
-        assert!(validate_change(None, Present, "", false).is_err());
+        assert!(validate_change(None, Present, "", false).is_ok());
         // Même état : au moins un ajout.
         assert!(validate_change(Some(AbsenceJustifiee), AbsenceJustifiee, "", false).is_err());
         assert!(validate_change(Some(AbsenceJustifiee), AbsenceJustifiee, "", true).is_ok());
+        assert!(validate_change(Some(Present), Present, "Vu en cours", false).is_ok());
         assert!(validate_change(Some(Present), Retard, &"x".repeat(MAX_COMMENT_LEN + 1), false).is_err());
     }
 
