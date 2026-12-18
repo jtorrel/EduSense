@@ -35,6 +35,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/etudiants/{email}/activites", get(activites_etudiant))
         .route("/etudiants/{email}/groupes", get(groupes_etudiant))
+        .route("/groupes", get(liste_groupes))
         .route("/groupes/{id}/etudiants", get(etudiants_groupe))
         .route("/activites", get(activites_periode))
         .route(
@@ -482,6 +483,14 @@ async fn groupes_etudiant(
         "formations": formations,
         "groupes": siens,
     })))
+}
+
+/// GET /groupes : les groupes actifs de l'ERP, triés par nom (v1.3).
+async fn liste_groupes(State(st): State<AppState>) -> Reponse {
+    let mut groupes = charger_groupes(&st.pool).await?;
+    groupes.sort_by(|a, b| a.nom.to_lowercase().cmp(&b.nom.to_lowercase()).then(a.id.cmp(&b.id)));
+    let liste: Vec<Value> = groupes.iter().map(groupe_json).collect();
+    Ok(Json(json!({ "groupes": liste })))
 }
 
 /// GET /groupes/{id}/etudiants?date=

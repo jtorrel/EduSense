@@ -1,22 +1,59 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block title %}{{ name }}{% endblock %}
 {% block content %}
+{% let csrf = nav.as_ref().unwrap().csrf.as_str() %}
+{% if let Some(f) = flash %}<div class="flash">{{ f }}</div>{% endif %}
 <p><a href="/admin/etudiants">← Étudiants</a></p>
 <h1>{% if name.is_empty() %}{{ email }}{% else %}{{ name }} <span class="muted">{{ email }}</span>{% endif %}</h1>
-<div class="totals">{% for (b, n) in totals %}<span class="badge {{ b.class }}">{{ b.label }} : {{ n }}</span>{% endfor %}</div>
-<p><a href="/admin/export.csv?du=2000-01-01&au=2100-01-01&email={{ email }}">Exporter (CSV)</a>{% if superadmin %} · {% if showing_deleted %}<a href="?">Masquer les éléments supprimés</a>{% else %}<a href="?supprimes=1">Afficher les éléments supprimés</a>{% endif %}{% endif %}</p>
-{% if rows.is_empty() %}<div class="card"><p>Aucune ligne de présence.</p></div>{% else %}
-<div class="card scroll">
-<table class="simple">
-  <tr><th>Activité</th><th>Horaire</th><th>État</th><th>Déclaré à</th><th>Commentaire</th></tr>
-  {% for r in rows %}
-  <tr{% if r.deleted %} class="deleted"{% endif %}>
-    <td><a href="{{ r.url }}">{{ r.label }}</a></td><td>{{ r.when }}</td>
-    <td><span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span></td>
-    <td>{{ r.declared }}</td><td class="pre">{{ r.comment }}</td>
-  </tr>
-  {% endfor %}
-</table>
+
+<div class="card">
+  <form class="row" method="get" action="/admin/etudiants/{{ email }}" style="align-items:end">
+    <div>
+      <label for="annee" style="margin-top:0">Année universitaire</label>
+      <select id="annee" name="annee" onchange="this.form.submit()">
+        {% for y in years %}<option value="{{ y.value }}"{% if y.selected %} selected{% endif %}>{{ y.label }}</option>{% endfor %}
+        <option value="toutes"{% if all_years %} selected{% endif %}>Toutes les années</option>
+      </select>
+    </div>
+    {% if showing_deleted %}<input type="hidden" name="supprimes" value="1">{% endif %}
+    <noscript><div style="flex:0 0 auto"><button class="btn secondary" type="submit">Afficher</button></div></noscript>
+  </form>
+  <div class="stats compact">
+    <div class="stat"><span class="n">{{ rate }}</span><span class="l">présence</span></div>
+    <div class="stat present"><span class="n">{{ counts.present }}</span><span class="l">présents</span></div>
+    <div class="stat retard"><span class="n">{{ counts.retard }}</span><span class="l">retards</span></div>
+    <div class="stat absence_injustifiee"><span class="n">{{ counts.absence_injustifiee }}</span><span class="l">abs. injustifiées</span></div>
+    <div class="stat absence_justifiee"><span class="n">{{ counts.absence_justifiee }}</span><span class="l">abs. justifiées</span></div>
+  </div>
+  {% if counts.total > 0 %}<div class="bar">{% for s in bar %}<span class="{{ s.class }}" style="width:{{ s.pct }}%" title="{{ s.title }} : {{ s.n }}"></span>{% endfor %}</div>{% endif %}
+  <p class="muted" style="margin:.6rem 0 0">
+    <a href="/admin/export.csv?du=2000-01-01&au=2100-01-01&email={{ email }}">Exporter (CSV)</a>
+    {% if superadmin %} · {% if showing_deleted %}<a href="?annee={{ year_param }}">Masquer les éléments supprimés</a>{% else %}<a href="{{ back }}&supprimes=1">Afficher les éléments supprimés</a>{% endif %}{% endif %}
+  </p>
 </div>
+
+{% if rows.is_empty() %}
+<div class="card empty"><p>Aucune ligne de présence pour cette période.</p></div>
+{% else %}
+<ul class="list">
+{% for r in rows %}
+  <li id="{{ r.anchor }}"{% if r.deleted %} class="deleted"{% endif %}><div style="padding:.7rem 1rem">
+    <div class="top">
+      <span><a href="{{ r.sheet_url }}"><strong>{{ r.label }}</strong></a></span>
+      <span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span>
+    </div>
+    <div class="meta">{{ r.when }}{% if !r.declared.is_empty() %} · déclaré à {{ r.declared }}{% endif %}{% if !r.origin.is_empty() %} · {{ r.origin }}{% endif %}</div>
+    {% if !r.comment.is_empty() %}<div class="pre">{{ r.comment }}</div>{% endif %}
+    {% for f in r.files %}<div class="meta">📎 <a href="/admin/pieces/{{ f.id }}">{{ f.name }}</a> ({{ f.size }}, {{ f.added }})</div>{% endfor %}
+    {% if !r.deleted %}
+    <details>
+      <summary>Modifier / justifier</summary>
+      {% call m::edit_form(r.edit_url, r.email, r.options, csrf, max_mb, back, r.anchor) %}{% endcall %}
+    </details>
+    {% endif %}
+  </div></li>
+{% endfor %}
+</ul>
 {% endif %}
 {% endblock %}

@@ -17,6 +17,7 @@ Les dates des paramètres sont au format `AAAA-MM-JJ` ; celles des réponses en 
 |---|---|---|
 | `GET /etudiants/{email}/activites?du=&au=` | Les activités d'un étudiant | 62 jours |
 | `GET /etudiants/{email}/groupes?date=` | Ses groupes à une date, avec le détail du calcul : formations, `statut: {alternant, initial}` | — |
+| `GET /groupes` | Les groupes actifs de l'ERP, triés par nom (v1.3) | — |
 | `GET /groupes/{id}/etudiants?date=` | Les étudiants d'un groupe à une date | — |
 | `GET /activites?du=&au=` | Toutes les activités, chacune avec ses étudiants | 7 jours |
 | `GET /activites/{seance\|prestation}/{id}/etudiants` | Les étudiants d'une activité | — |

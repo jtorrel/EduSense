@@ -77,6 +77,22 @@ struct PeriodJson {
     activites: Vec<ActivityJson>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct Group {
+    pub id: i32,
+    pub nom: String,
+}
+
+#[derive(Deserialize)]
+struct GroupsJson {
+    groupes: Vec<Group>,
+}
+
+#[derive(Deserialize)]
+struct GroupStudentsJson {
+    etudiants: Vec<Student>,
+}
+
 #[derive(Deserialize)]
 struct ActivityStudentsJson {
     activite: ActivityJson,
@@ -196,6 +212,20 @@ impl QfqClient {
             .into_iter()
             .map(|a| a.into_parts().map(|(a, s)| (a, s.unwrap_or_default())))
             .collect()
+    }
+
+    /// Les groupes actifs de l'ERP, triés par nom (qui-fait-quoi ≥ v1.3).
+    pub async fn groups(&self) -> Result<Vec<Group>, QfqError> {
+        let body: GroupsJson = self.get(&["groupes"], &[]).await?;
+        Ok(body.groupes)
+    }
+
+    /// Les étudiants d'un groupe à une date.
+    pub async fn group_students(&self, id: i32, date: NaiveDate) -> Result<Vec<Student>, QfqError> {
+        let body: GroupStudentsJson = self
+            .get(&["groupes", &id.to_string(), "etudiants"], &[("date", date.to_string())])
+            .await?;
+        Ok(body.etudiants)
     }
 
     /// Une activité et ses étudiants attendus. `NotFound` si elle est inconnue ou supprimée.

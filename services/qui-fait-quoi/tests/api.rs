@@ -308,6 +308,22 @@ async fn parametres_invalides() {
 }
 
 #[tokio::test]
+async fn liste_des_groupes() {
+    let Some(app) = app() else { return };
+    let (s, v) = appel(&app, "/groupes").await;
+    assert_eq!(s, StatusCode::OK);
+    let groupes = v["groupes"].as_array().unwrap();
+    assert!(!groupes.is_empty());
+    assert!(groupes.iter().all(|g| g["id"].is_i64() && g["nom"].is_string()));
+    // Triés par nom, sans tenir compte des majuscules.
+    let noms: Vec<String> = groupes.iter().map(|g| g["nom"].as_str().unwrap().to_lowercase()).collect();
+    let mut tries = noms.clone();
+    tries.sort();
+    assert_eq!(noms, tries);
+    assert_eq!(appel_avec(&app, "/groupes", None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn etudiants_d_un_groupe() {
     let Some(app) = app() else { return };
     let (s, v) = appel(&app, "/groupes/1/etudiants?date=2026-11-23").await;

@@ -1,0 +1,18 @@
+{# Formulaire « modifier / justifier » d'une ligne, commun à la feuille et à la fiche étudiant. #}
+{% macro edit_form(action, email, options, csrf, max_mb, back, anchor) %}
+<form class="edit" method="post" action="{{ action }}" enctype="multipart/form-data">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="email" value="{{ email }}">
+  <input type="hidden" name="retour" value="{{ back }}">
+  <input type="hidden" name="ancre" value="{{ anchor }}">
+  <fieldset class="seg-group">
+    <legend class="sr">État</legend>
+    {% for o in options.iter() %}<label class="seg {{ o.value }}"><input type="radio" name="state" value="{{ o.value }}"{% if o.selected %} checked{% endif %} required><span>{{ o.label }}</span></label>{% endfor %}
+  </fieldset>
+  <div class="edit-more">
+    <textarea name="comment" maxlength="2000" rows="2" placeholder="Commentaire (facultatif, sauf pour justifier sans pièce jointe)"></textarea>
+    <label class="file">📎 <input type="file" name="file" accept="application/pdf,image/jpeg,image/png"> <span class="muted">PDF, JPEG, PNG — {{ max_mb }} Mo max.</span></label>
+    <button class="btn" type="submit">Enregistrer</button>
+  </div>
+</form>
+{% endmacro %}

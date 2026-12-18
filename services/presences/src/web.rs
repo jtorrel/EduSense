@@ -322,7 +322,7 @@ pub struct Opt {
 pub fn state_options(current: Option<State>) -> Vec<Opt> {
     State::ALL
         .iter()
-        .map(|s| Opt { value: s.as_str().into(), label: s.label().into(), selected: Some(*s) == current })
+        .map(|s| Opt { value: s.as_str().into(), label: s.short_label().into(), selected: Some(*s) == current })
         .collect()
 }
 

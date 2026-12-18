@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block title %}{{ label }}{% endblock %}
 {% block content %}
 {% let csrf = nav.as_ref().unwrap().csrf.as_str() %}
@@ -15,13 +16,15 @@
     <dt>État</dt><dd>{{ status }}</dd>
     <dt>Source</dt><dd>{{ source }} #{{ id }}</dd>
   </dl>
-  <div class="totals" style="margin:1rem 0 0">
-    <span class="badge present">Présents : {{ counts.present }}</span>
-    <span class="badge retard">Retards : {{ counts.retard }}</span>
-    <span class="badge absence_injustifiee">Abs. injustifiées : {{ counts.absence_injustifiee }}</span>
-    <span class="badge absence_justifiee">Abs. justifiées : {{ counts.absence_justifiee }}</span>
-    {% if waiting > 0 %}<span class="badge attente">Pas encore déclarés : {{ waiting }}</span>{% endif %}
+  <div class="stats compact">
+    <div class="stat"><span class="n">{{ rate }}</span><span class="l">présence</span></div>
+    <div class="stat present"><span class="n">{{ counts.present }}</span><span class="l">présents</span></div>
+    <div class="stat retard"><span class="n">{{ counts.retard }}</span><span class="l">retards</span></div>
+    <div class="stat absence_injustifiee"><span class="n">{{ counts.absence_injustifiee }}</span><span class="l">abs. injustifiées</span></div>
+    <div class="stat absence_justifiee"><span class="n">{{ counts.absence_justifiee }}</span><span class="l">abs. justifiées</span></div>
+    {% if waiting > 0 %}<div class="stat attente"><span class="n">{{ waiting }}</span><span class="l">pas encore déclarés</span></div>{% endif %}
   </div>
+  {% if !bar.is_empty() %}<div class="bar">{% for s in bar %}<span class="{{ s.class }}" style="width:{{ s.pct }}%" title="{{ s.title }} : {{ s.n }}"></span>{% endfor %}</div>{% endif %}
 </div>
 
 {% if superadmin %}
@@ -45,7 +48,7 @@
 {% else %}
 <ul class="list">
 {% for l in lines %}
-  <li{% if !l.deleted.is_empty() %} class="deleted"{% endif %}><div style="padding:.7rem 1rem">
+  <li id="{{ l.anchor }}"{% if !l.deleted.is_empty() %} class="deleted"{% endif %}><div style="padding:.7rem 1rem">
     <div class="top">
       <span><strong>{{ l.name }}</strong> <a class="muted" href="/admin/etudiants/{{ l.email }}">{{ l.email }}</a></span>
       <span class="badge {{ l.badge.class }}">{{ l.badge.label }}</span>
@@ -67,23 +70,7 @@
     {% if editable && l.deleted.is_empty() %}
     <details>
       <summary>Modifier / justifier</summary>
-      <form method="post" action="/admin/activites/{{ source }}/{{ id }}/modifier" enctype="multipart/form-data">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="email" value="{{ l.email }}">
-        <div class="row">
-          <div>
-            <label>Nouvel état</label>
-            <select name="state">{% for o in l.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
-          </div>
-          <div>
-            <label>Pièce jointe <span class="opt">(PDF, JPEG, PNG, {{ max_mb }} Mo max.)</span></label>
-            <input type="file" name="file" accept="application/pdf,image/jpeg,image/png">
-          </div>
-        </div>
-        <label>Commentaire <span class="opt">(obligatoire pour changer d'état, sauf justificatif joint)</span></label>
-        <textarea name="comment" maxlength="2000" style="min-height:4rem"></textarea>
-        <div class="actions"><button class="btn" type="submit">Enregistrer</button></div>
-      </form>
+      {% call m::edit_form(edit_url, l.email, l.options, csrf, max_mb, back, l.anchor) %}{% endcall %}
     </details>
     {% endif %}
     {% if superadmin %}{% if let Some(aid) = l.attendance_id %}
